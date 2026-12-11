@@ -3,10 +3,17 @@ use std::error::Error;
 use std::ffi::{CStr, c_char, c_int, c_long};
 use std::path::Path;
 
+mod capture;
+
 #[derive(Clone, Copy)]
 pub enum Command<'a> {
     Info,
     Controls,
+    Capture {
+        output: &'a Path,
+        dimensions: Option<(c_int, c_int)>,
+        exposure_us: c_long,
+    },
     Get(&'a str),
     Set {
         name: &'a str,
@@ -58,6 +65,9 @@ const _: () = assert!(std::mem::size_of::<AsiControlCaps>() == 248);
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const _: () = assert!(std::mem::size_of::<AsiCameraInfo>() == 248);
+
+#[cfg(target_os = "windows")]
+const _: () = assert!(std::mem::size_of::<AsiCameraInfo>() == 240);
 
 fn yes_no(value: c_int) -> &'static str {
     if value != 0 { "Yes" } else { "No" }
@@ -394,7 +404,11 @@ pub fn probe(path: &Path, command: Command<'_>) -> Result<(), Box<dyn Error>> {
 
         println!("Connected cameras: {count}");
 
-        if matches!(command, Command::Get(_) | Command::Set { .. }) && count != 1 {
+        if matches!(
+            command,
+            Command::Get(_) | Command::Set { .. } | Command::Capture { .. }
+        ) && count != 1
+        {
             return Err(format!(
                 "This command requires exactly one connected camera, found {count}"
             )
@@ -414,8 +428,16 @@ pub fn probe(path: &Path, command: Command<'_>) -> Result<(), Box<dyn Error>> {
             }
 
             print_camera(index, &info);
-            if !matches!(command, Command::Info) {
-                inspect_controls(&lib, info.camera_id, command)?;
+            match command {
+                Command::Info => {}
+                Command::Capture {
+                    output,
+                    dimensions,
+                    exposure_us,
+                } => {
+                    capture::capture_png(&lib, &info, output, dimensions, exposure_us)?;
+                }
+                _ => inspect_controls(&lib, info.camera_id, command)?,
             }
         }
     }
