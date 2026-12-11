@@ -1,0 +1,10 @@
+/target/
+.DS_Store
+.env
+*.log
+
+# Local configuration
+/config.toml
+
+# Proprietary SDK binaries
+/vendor/zwo/
