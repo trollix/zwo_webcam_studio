@@ -26,6 +26,25 @@ struct AsiCameraInfo {
     unused: [c_char; 16],
 }
 
+#[repr(C)]
+struct AsiControlCaps {
+    name: [c_char; 64],
+    description: [c_char; 128],
+    max_value: c_long,
+    min_value: c_long,
+    default_value: c_long,
+    is_auto_supported: c_int,
+    is_writable: c_int,
+    control_type: c_int,
+    unused: [c_char; 32],
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const _: () = assert!(std::mem::size_of::<AsiControlCaps>() == 264);
+
+#[cfg(target_os = "windows")]
+const _: () = assert!(std::mem::size_of::<AsiControlCaps>() == 248);
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const _: () = assert!(std::mem::size_of::<AsiCameraInfo>() == 248);
 
@@ -116,6 +135,126 @@ fn print_camera(index: c_int, info: &AsiCameraInfo) {
     println!("========================================");
 }
 
+type CameraFn = unsafe extern "C" fn(c_int) -> c_int;
+
+struct OpenCamera<'lib> {
+    id: c_int,
+    close: Symbol<'lib, CameraFn>,
+}
+
+impl Drop for OpenCamera<'_> {
+    fn drop(&mut self) {
+        let result = unsafe { (self.close)(self.id) };
+
+        if result == 0 {
+            println!("Camera {} closed successfully", self.id);
+        } else {
+            eprintln!("ASICloseCamera failed: error {result}");
+        }
+    }
+}
+
+fn check(result: c_int, operation: &str) -> Result<(), Box<dyn Error>> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!("{operation} failed: error {result}").into())
+    }
+}
+
+fn c_string<const N: usize>(value: &[c_char; N]) -> String {
+    let bytes = value.map(|c| c as u8);
+
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(N);
+
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+fn inspect_controls(lib: &Library, camera_id: c_int) -> Result<(), Box<dyn Error>> {
+    unsafe {
+        let open: Symbol<CameraFn> = lib.get(b"ASIOpenCamera\0")?;
+
+        let init: Symbol<CameraFn> = lib.get(b"ASIInitCamera\0")?;
+
+        let close: Symbol<CameraFn> = lib.get(b"ASICloseCamera\0")?;
+
+        let get_num_controls: Symbol<unsafe extern "C" fn(c_int, *mut c_int) -> c_int> =
+            lib.get(b"ASIGetNumOfControls\0")?;
+
+        let get_control_caps: Symbol<
+            unsafe extern "C" fn(c_int, c_int, *mut AsiControlCaps) -> c_int,
+        > = lib.get(b"ASIGetControlCaps\0")?;
+
+        let get_control_value: Symbol<
+            unsafe extern "C" fn(c_int, c_int, *mut c_long, *mut c_int) -> c_int,
+        > = lib.get(b"ASIGetControlValue\0")?;
+
+        check(open(camera_id), "ASIOpenCamera")?;
+
+        let _camera = OpenCamera {
+            id: camera_id,
+            close,
+        };
+
+        check(init(camera_id), "ASIInitCamera")?;
+
+        let mut count: c_int = 0;
+
+        check(
+            get_num_controls(camera_id, &mut count),
+            "ASIGetNumOfControls",
+        )?;
+
+        if count < 0 {
+            return Err(format!("Invalid control count: {count}").into());
+        }
+
+        println!();
+        println!("========================================");
+        println!("CAMERA CONTROLS ({count})");
+        println!("========================================");
+
+        for index in 0..count {
+            let mut caps: AsiControlCaps = std::mem::zeroed();
+
+            check(
+                get_control_caps(camera_id, index, &mut caps),
+                "ASIGetControlCaps",
+            )?;
+
+            let name = c_string(&caps.name);
+            let description = c_string(&caps.description);
+
+            let mut value: c_long = 0;
+            let mut is_auto: c_int = 0;
+
+            let result = get_control_value(camera_id, caps.control_type, &mut value, &mut is_auto);
+
+            println!();
+            println!("[{index}] {name}");
+            println!("  Description    : {description}");
+            println!("  Control type   : {}", caps.control_type);
+            println!("  Minimum        : {}", caps.min_value);
+            println!("  Maximum        : {}", caps.max_value);
+            println!("  Default        : {}", caps.default_value);
+            println!("  Writable       : {}", yes_no(caps.is_writable));
+            println!("  Auto supported : {}", yes_no(caps.is_auto_supported));
+
+            if result == 0 {
+                println!("  Current value  : {value}");
+                println!("  Auto enabled   : {}", yes_no(is_auto));
+            } else {
+                println!("  Current value  : Unavailable (error {result})");
+                println!("  Auto enabled   : Unknown");
+            }
+        }
+
+        println!("========================================");
+    }
+
+    Ok(())
+}
+
 pub fn probe(path: &Path) -> Result<(), Box<dyn Error>> {
     unsafe {
         let lib = Library::new(path)?;
@@ -157,6 +296,7 @@ pub fn probe(path: &Path) -> Result<(), Box<dyn Error>> {
             }
 
             print_camera(index, &info);
+            inspect_controls(&lib, info.camera_id)?;
         }
     }
 
