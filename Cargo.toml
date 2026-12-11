@@ -9,3 +9,4 @@ license = "MIT"
 readme = "README.md"
 
 [dependencies]
+libloading = "0.9.1"
