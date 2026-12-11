@@ -60,11 +60,22 @@ pub(super) fn record_mp4(
     info: &AsiCameraInfo,
     options: RecordOptions<'_>,
 ) -> Result<(), Box<dyn Error>> {
-    let RecordOptions { output, dimensions, fps, seconds, encoder, exposure_us } = options;
+    let RecordOptions {
+        output,
+        dimensions,
+        fps,
+        seconds,
+        encoder,
+        exposure_us,
+    } = options;
     if !(1..=120).contains(&fps) || !(1..=3600).contains(&seconds) {
         return Err("Recording requires 1..=120 FPS and 1..=3600 seconds".into());
     }
-    if !output.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("mp4")) {
+    if !output
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("mp4"))
+    {
         return Err("Output filename must end in .mp4".into());
     }
     let output = std::path::absolute(output)?;
@@ -89,17 +100,48 @@ pub(super) fn record_mp4(
         check(reader.read(), "ASIGetVideoData (warm-up)")?;
         let mut command = Command::new(&ffmpeg);
         command.args([
-            "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
-            "-f", "rawvideo", "-pixel_format", pixel_format,
-            "-video_size", &size, "-framerate", &fps_arg, "-i", "pipe:0",
-            "-an", "-c:v", encoder, "-pix_fmt", "yuv420p", "-b:v", "4M",
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-nostdin",
+            "-n",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            pixel_format,
+            "-video_size",
+            &size,
+            "-framerate",
+            &fps_arg,
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            encoder,
+            "-pix_fmt",
+            "yuv420p",
+            "-b:v",
+            "4M",
         ]);
         command.args(extra_args);
         command.args(["-movflags", "+faststart", "-f", "mp4"]);
-        command.arg(&output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit());
-        let child = command.spawn().map_err(|error| format!("Cannot launch FFmpeg: {error}"))?;
-        let mut process = EncoderProcess { child, finished: false };
-        let mut input = process.child.stdin.take().ok_or("FFmpeg stdin unavailable")?;
+        command
+            .arg(&output)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        let child = command
+            .spawn()
+            .map_err(|error| format!("Cannot launch FFmpeg: {error}"))?;
+        let mut process = EncoderProcess {
+            child,
+            finished: false,
+        };
+        let mut input = process
+            .child
+            .stdin
+            .take()
+            .ok_or("FFmpeg stdin unavailable")?;
         let started = Instant::now();
         for index in 0..total_frames {
             let target = Duration::from_secs_f64(index as f64 / f64::from(fps));
@@ -114,7 +156,9 @@ pub(super) fn record_mp4(
         process.finish()?;
         Ok(acquisition_time)
     });
-    let (_, elapsed, _) = result.map_err(|error| format!("Recording failed: {error}. If an output file was created, it may be incomplete."))?;
+    let (_, elapsed, _) = result.map_err(|error| {
+        format!("Recording failed: {error}. If an output file was created, it may be incomplete.")
+    })?;
     let elapsed = elapsed.as_secs_f64();
     let actual_fps = total_frames as f64 / elapsed;
     println!("Frames sent        : {total_frames}");
@@ -122,9 +166,15 @@ pub(super) fn record_mp4(
     println!("Acquisition rate   : {actual_fps:.2} FPS");
     println!("Nominal duration   : {seconds} s (constant frame rate)");
     if elapsed > seconds as f64 * 1.05 {
-        eprintln!("Warning: acquisition slower than target; video playback is faster than real time");
+        eprintln!(
+            "Warning: acquisition slower than target; video playback is faster than real time"
+        );
     }
-    println!("MP4 saved: {} ({} bytes)", output.display(), std::fs::metadata(&output)?.len());
+    println!(
+        "MP4 saved: {} ({} bytes)",
+        output.display(),
+        std::fs::metadata(&output)?.len()
+    );
     Ok(())
 }
 
@@ -134,7 +184,10 @@ mod tests {
 
     #[test]
     fn supported_encoders() {
-        assert_eq!(encoder_args("h264_videotoolbox").unwrap(), &["-allow_sw", "0"]);
+        assert_eq!(
+            encoder_args("h264_videotoolbox").unwrap(),
+            &["-allow_sw", "0"]
+        );
         assert!(encoder_args("libx264").is_ok());
         assert!(encoder_args("h264_v4l2m2m").is_ok());
         assert!(encoder_args("unknown").is_err());

@@ -97,7 +97,8 @@ fn wait_ready(child: &mut Child) -> Result<bool, Box<dyn Error>> {
             TcpStream::connect_timeout(
                 &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
                 Duration::from_millis(100),
-            ).is_ok()
+            )
+            .is_ok()
         }) {
             return Ok(true);
         }
@@ -114,7 +115,8 @@ pub fn serve(sdk: &Path, options: StreamOptions<'_>) -> Result<(), Box<dyn Error
     let config = ConfigDir::create()?;
     let binary = std::env::var_os("ZWO_MEDIAMTX").unwrap_or_else(|| "mediamtx".into());
     let mut command = ProcessCommand::new(binary);
-    command.arg(config.0.join("mediamtx.yml"))
+    command
+        .arg(config.0.join("mediamtx.yml"))
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -144,5 +146,10 @@ pub fn serve(sdk: &Path, options: StreamOptions<'_>) -> Result<(), Box<dyn Error
     println!("Viewing is unauthenticated; use on a trusted LAN only.");
     let mut web = WebServer::start()?;
     println!("Control panel: http://127.0.0.1:8080/");
-    probe_inner(sdk, Command::Stream(options), Some(&mut server.0), Some(&mut web))
+    probe_inner(
+        sdk,
+        Command::Stream(options),
+        Some(&mut server.0),
+        Some(&mut web),
+    )
 }

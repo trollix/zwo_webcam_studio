@@ -57,88 +57,108 @@ fn run() -> Result<(), Box<dyn Error>> {
             url: "rtsp://127.0.0.1:8554/zwo",
             dimensions,
             fps,
-            encoder: rest.first().map(String::as_str).unwrap_or(if cfg!(target_os = "macos") {
-                "h264_videotoolbox"
-            } else {
-                "libx264"
-            }),
-            exposure_us: rest.get(1).map(|s| s.parse::<c_long>()).transpose()?.unwrap_or(20_000),
+            encoder: rest
+                .first()
+                .map(String::as_str)
+                .unwrap_or(if cfg!(target_os = "macos") {
+                    "h264_videotoolbox"
+                } else {
+                    "libx264"
+                }),
+            exposure_us: rest
+                .get(1)
+                .map(|s| s.parse::<c_long>())
+                .transpose()?
+                .unwrap_or(20_000),
         };
         return camera::zwo::serve(Path::new(sdk), options);
     }
-    let command = match args.as_slice() {
-        [] => Command::Controls,
-        [cmd] if cmd == "info" => Command::Info,
-        [cmd] if cmd == "controls" => Command::Controls,
-        [cmd] if matches!(cmd.as_str(), "--help" | "-h" | "help") => {
-            println!("{USAGE}");
-            return Ok(());
-        }
-        [cmd, name] if cmd == "get" => Command::Get(name),
-        [cmd, name, value] if cmd == "set" => Command::Set {
-            name,
-            value: if value.eq_ignore_ascii_case("auto") {
-                None
-            } else {
-                Some(value.parse::<c_long>()?)
+    let command =
+        match args.as_slice() {
+            [] => Command::Controls,
+            [cmd] if cmd == "info" => Command::Info,
+            [cmd] if cmd == "controls" => Command::Controls,
+            [cmd] if matches!(cmd.as_str(), "--help" | "-h" | "help") => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            [cmd, name] if cmd == "get" => Command::Get(name),
+            [cmd, name, value] if cmd == "set" => Command::Set {
+                name,
+                value: if value.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(value.parse::<c_long>()?)
+                },
             },
-        },
-        [cmd, output] if cmd == "capture" => Command::Capture {
-            output: Path::new(output),
-            dimensions: None,
-            exposure_us: 20_000,
-        },
-        [cmd, output, width, height] if cmd == "capture" => Command::Capture {
-            output: Path::new(output),
-            dimensions: Some((width.parse::<c_int>()?, height.parse::<c_int>()?)),
-            exposure_us: 20_000,
-        },
-        [cmd, output, width, height, exposure] if cmd == "capture" => Command::Capture {
-            output: Path::new(output),
-            dimensions: Some((width.parse::<c_int>()?, height.parse::<c_int>()?)),
-            exposure_us: exposure.parse::<c_long>()?,
-        },
-        [cmd, width, height, seconds] if cmd == "benchmark" => Command::Benchmark {
-            dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
-            seconds: seconds.parse::<u64>()?,
-            exposure_us: 20_000,
-        },
-        [cmd, width, height, seconds, exposure] if cmd == "benchmark" => Command::Benchmark {
-            dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
-            seconds: seconds.parse::<u64>()?,
-            exposure_us: exposure.parse::<c_long>()?,
-        },
-        [cmd, output, width, height, fps, seconds, rest @ ..]
-            if cmd == "record" && rest.len() <= 2 =>
-        {
-            Command::Record(RecordOptions {
+            [cmd, output] if cmd == "capture" => Command::Capture {
                 output: Path::new(output),
+                dimensions: None,
+                exposure_us: 20_000,
+            },
+            [cmd, output, width, height] if cmd == "capture" => Command::Capture {
+                output: Path::new(output),
+                dimensions: Some((width.parse::<c_int>()?, height.parse::<c_int>()?)),
+                exposure_us: 20_000,
+            },
+            [cmd, output, width, height, exposure] if cmd == "capture" => Command::Capture {
+                output: Path::new(output),
+                dimensions: Some((width.parse::<c_int>()?, height.parse::<c_int>()?)),
+                exposure_us: exposure.parse::<c_long>()?,
+            },
+            [cmd, width, height, seconds] if cmd == "benchmark" => Command::Benchmark {
                 dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
-                fps: fps.parse::<u32>()?,
                 seconds: seconds.parse::<u64>()?,
-                encoder: rest.first().map(String::as_str).unwrap_or(if cfg!(target_os = "macos") {
-                    "h264_videotoolbox"
-                } else {
-                    "libx264"
-                }),
-                exposure_us: rest.get(1).map(|s| s.parse::<c_long>()).transpose()?.unwrap_or(20_000),
-            })
-        }
-        [cmd, url, width, height, fps, rest @ ..] if cmd == "stream" && rest.len() <= 2 => {
-            Command::Stream(StreamOptions {
-                url,
+                exposure_us: 20_000,
+            },
+            [cmd, width, height, seconds, exposure] if cmd == "benchmark" => Command::Benchmark {
                 dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
-                fps: fps.parse::<u32>()?,
-                encoder: rest.first().map(String::as_str).unwrap_or(if cfg!(target_os = "macos") {
-                    "h264_videotoolbox"
-                } else {
-                    "libx264"
-                }),
-                exposure_us: rest.get(1).map(|s| s.parse::<c_long>()).transpose()?.unwrap_or(20_000),
-            })
-        }
-        _ => return Err(USAGE.into()),
-    };
+                seconds: seconds.parse::<u64>()?,
+                exposure_us: exposure.parse::<c_long>()?,
+            },
+            [cmd, output, width, height, fps, seconds, rest @ ..]
+                if cmd == "record" && rest.len() <= 2 =>
+            {
+                Command::Record(RecordOptions {
+                    output: Path::new(output),
+                    dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
+                    fps: fps.parse::<u32>()?,
+                    seconds: seconds.parse::<u64>()?,
+                    encoder: rest.first().map(String::as_str).unwrap_or(
+                        if cfg!(target_os = "macos") {
+                            "h264_videotoolbox"
+                        } else {
+                            "libx264"
+                        },
+                    ),
+                    exposure_us: rest
+                        .get(1)
+                        .map(|s| s.parse::<c_long>())
+                        .transpose()?
+                        .unwrap_or(20_000),
+                })
+            }
+            [cmd, url, width, height, fps, rest @ ..] if cmd == "stream" && rest.len() <= 2 => {
+                Command::Stream(StreamOptions {
+                    url,
+                    dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
+                    fps: fps.parse::<u32>()?,
+                    encoder: rest.first().map(String::as_str).unwrap_or(
+                        if cfg!(target_os = "macos") {
+                            "h264_videotoolbox"
+                        } else {
+                            "libx264"
+                        },
+                    ),
+                    exposure_us: rest
+                        .get(1)
+                        .map(|s| s.parse::<c_long>())
+                        .transpose()?
+                        .unwrap_or(20_000),
+                })
+            }
+            _ => return Err(USAGE.into()),
+        };
 
     camera::zwo::probe(Path::new(sdk), command)
 }

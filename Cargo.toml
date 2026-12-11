@@ -1,6 +1,6 @@
 [package]
 name = "zwo-camera-studio"
-version = "2.0.0-alpha.3"
+version = "2.0.0-alpha.4"
 edition = "2024"
 authors = ["trollix"]
 description = "Turn your ZWO ASI astronomy camera into a standalone IP camera."
@@ -9,6 +9,9 @@ license = "MIT"
 readme = "README.md"
 
 [dependencies]
+axum = "0.8"
 ctrlc = "3.5.4"
 libloading = "0.9.1"
 png = "0.18"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync"] }

@@ -5,13 +5,12 @@ use std::path::Path;
 
 mod capture;
 mod record;
-mod stream;
 mod serve;
+mod stream;
 mod web;
+pub use record::RecordOptions;
 pub use serve::serve;
 pub use stream::StreamOptions;
-pub use record::RecordOptions;
-
 
 #[derive(Clone, Copy)]
 pub enum Command<'a> {
@@ -35,7 +34,6 @@ pub enum Command<'a> {
         value: Option<c_long>,
     },
 }
-
 
 // Native ZWO SDK camera information structure.
 #[repr(C)]
@@ -213,44 +211,25 @@ fn inspect_controls(
     command: Command<'_>,
 ) -> Result<(), Box<dyn Error>> {
     unsafe {
-        let open: Symbol<CameraFn> =
-            lib.get(b"ASIOpenCamera\0")?;
+        let open: Symbol<CameraFn> = lib.get(b"ASIOpenCamera\0")?;
 
-        let init: Symbol<CameraFn> =
-            lib.get(b"ASIInitCamera\0")?;
+        let init: Symbol<CameraFn> = lib.get(b"ASIInitCamera\0")?;
 
-        let close: Symbol<CameraFn> =
-            lib.get(b"ASICloseCamera\0")?;
+        let close: Symbol<CameraFn> = lib.get(b"ASICloseCamera\0")?;
 
-        let get_num_controls: Symbol<
-            unsafe extern "C" fn(c_int, *mut c_int) -> c_int,
-        > = lib.get(b"ASIGetNumOfControls\0")?;
+        let get_num_controls: Symbol<unsafe extern "C" fn(c_int, *mut c_int) -> c_int> =
+            lib.get(b"ASIGetNumOfControls\0")?;
 
         let get_control_caps: Symbol<
-            unsafe extern "C" fn(
-                c_int,
-                c_int,
-                *mut AsiControlCaps,
-            ) -> c_int,
+            unsafe extern "C" fn(c_int, c_int, *mut AsiControlCaps) -> c_int,
         > = lib.get(b"ASIGetControlCaps\0")?;
 
         let get_control_value: Symbol<
-            unsafe extern "C" fn(
-                c_int,
-                c_int,
-                *mut c_long,
-                *mut c_int,
-            ) -> c_int,
+            unsafe extern "C" fn(c_int, c_int, *mut c_long, *mut c_int) -> c_int,
         > = lib.get(b"ASIGetControlValue\0")?;
 
-        let set_control_value: Symbol<
-            unsafe extern "C" fn(
-                c_int,
-                c_int,
-                c_long,
-                c_int,
-            ) -> c_int,
-        > = lib.get(b"ASISetControlValue\0")?;
+        let set_control_value: Symbol<unsafe extern "C" fn(c_int, c_int, c_long, c_int) -> c_int> =
+            lib.get(b"ASISetControlValue\0")?;
 
         check(open(camera_id), "ASIOpenCamera")?;
 
@@ -269,9 +248,7 @@ fn inspect_controls(
         )?;
 
         if count < 0 {
-            return Err(
-                format!("Invalid control count: {count}").into()
-            );
+            return Err(format!("Invalid control count: {count}").into());
         }
 
         let target = match command {
@@ -288,8 +265,7 @@ fn inspect_controls(
         }
 
         for index in 0..count {
-            let mut caps: AsiControlCaps =
-                std::mem::zeroed();
+            let mut caps: AsiControlCaps = std::mem::zeroed();
 
             check(
                 get_control_caps(camera_id, index, &mut caps),
@@ -309,12 +285,8 @@ fn inspect_controls(
             let mut current: c_long = 0;
             let mut is_auto: c_int = 0;
 
-            let result = get_control_value(
-                camera_id,
-                caps.control_type,
-                &mut current,
-                &mut is_auto,
-            );
+            let result =
+                get_control_value(camera_id, caps.control_type, &mut current, &mut is_auto);
 
             println!();
             println!("[{index}] {name}");
@@ -330,9 +302,7 @@ fn inspect_controls(
                 println!("  Current value  : {current}");
                 println!("  Auto enabled   : {}", yes_no(is_auto));
             } else {
-                println!(
-                    "  Current value  : Unavailable (error {result})"
-                );
+                println!("  Current value  : Unavailable (error {result})");
                 println!("  Auto enabled   : Unknown");
             }
 
@@ -347,9 +317,7 @@ fn inspect_controls(
 
                     // Reject read-only controls.
                     if caps.is_writable == 0 {
-                        return Err(
-                            format!("{name} is read-only").into()
-                        );
+                        return Err(format!("{name} is read-only").into());
                     }
 
                     let (requested, auto_mode) = match value {
@@ -357,9 +325,7 @@ fn inspect_controls(
 
                         None => {
                             if caps.is_auto_supported == 0 {
-                                return Err(format!(
-                                    "{name} does not support auto mode"
-                                ).into());
+                                return Err(format!("{name} does not support auto mode").into());
                             }
 
                             (current, 1)
@@ -367,23 +333,16 @@ fn inspect_controls(
                     };
 
                     // Reject out-of-range values.
-                    if requested < caps.min_value
-                        || requested > caps.max_value
-                    {
+                    if requested < caps.min_value || requested > caps.max_value {
                         return Err(format!(
                             "{name}: value {requested} outside range {}..={}",
-                            caps.min_value,
-                            caps.max_value
-                        ).into());
+                            caps.min_value, caps.max_value
+                        )
+                        .into());
                     }
 
                     check(
-                        set_control_value(
-                            camera_id,
-                            caps.control_type,
-                            requested,
-                            auto_mode,
-                        ),
+                        set_control_value(camera_id, caps.control_type, requested, auto_mode),
                         "ASISetControlValue",
                     )?;
 
@@ -408,12 +367,8 @@ fn inspect_controls(
                     println!("  Actual value   : {actual}");
                     println!("  Auto enabled   : {}", yes_no(actual_auto));
 
-                    if actual_auto != auto_mode
-                        || (auto_mode == 0 && actual != requested)
-                    {
-                        return Err(
-                            "Control readback mismatch".into()
-                        );
+                    if actual_auto != auto_mode || (auto_mode == 0 && actual != requested) {
+                        return Err("Control readback mismatch".into());
                     }
 
                     println!("Control updated successfully");
@@ -426,9 +381,7 @@ fn inspect_controls(
         }
 
         if let Some(name) = target {
-            return Err(
-                format!("Unknown control: {name}").into()
-            );
+            return Err(format!("Unknown control: {name}").into());
         }
 
         println!("========================================");
@@ -477,10 +430,20 @@ fn probe_inner(
 
         println!("Connected cameras: {count}");
 
-        if matches!(command, Command::Get(_) | Command::Set { .. } | Command::Capture { .. } | Command::Benchmark { .. } | Command::Record(_) | Command::Stream(_)) && count != 1 {
+        if matches!(
+            command,
+            Command::Get(_)
+                | Command::Set { .. }
+                | Command::Capture { .. }
+                | Command::Benchmark { .. }
+                | Command::Record(_)
+                | Command::Stream(_)
+        ) && count != 1
+        {
             return Err(format!(
                 "This command requires exactly one connected camera, found {count}"
-            ).into());
+            )
+            .into());
         }
 
         for index in 0..count {
@@ -497,15 +460,25 @@ fn probe_inner(
 
             print_camera(index, &info);
             match command {
-                Command::Info => {},
-                Command::Capture { output, dimensions, exposure_us } => {
+                Command::Info => {}
+                Command::Capture {
+                    output,
+                    dimensions,
+                    exposure_us,
+                } => {
                     capture::capture_png(&lib, &info, output, dimensions, exposure_us)?;
                 }
-                Command::Benchmark { dimensions, seconds, exposure_us } => {
+                Command::Benchmark {
+                    dimensions,
+                    seconds,
+                    exposure_us,
+                } => {
                     capture::benchmark(&lib, &info, dimensions, seconds, exposure_us)?;
                 }
                 Command::Record(options) => record::record_mp4(&lib, &info, options)?,
-                Command::Stream(options) => stream::publish_rtsp(&lib, &info, options, server.take(), web.take())?,
+                Command::Stream(options) => {
+                    stream::publish_rtsp(&lib, &info, options, server.take(), web.take())?
+                }
                 _ => inspect_controls(&lib, info.camera_id, command)?,
             }
         }
