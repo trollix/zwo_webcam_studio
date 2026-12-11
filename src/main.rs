@@ -1,6 +1,6 @@
 mod camera;
 
-use camera::zwo::Command;
+use camera::zwo::{Command, RecordOptions};
 use std::error::Error;
 use std::ffi::{c_int, c_long};
 use std::path::Path;
@@ -14,10 +14,15 @@ Usage:
   zwo-camera-studio get <control>
   zwo-camera-studio set <control> <value|auto>
   zwo-camera-studio capture <file.png> [width height [exposure-us]]
+  zwo-camera-studio benchmark <width> <height> <seconds> [exposure-us]
+  zwo-camera-studio record <file.mp4> <width> <height> <fps> <seconds> [encoder [exposure-us]]
   zwo-camera-studio --help
 
 Capture defaults: full aligned sensor size, bin 1, manual exposure 20000 us.
 Capture requires exactly one camera and will not overwrite an existing file.
+Benchmark defaults: manual exposure 20000 us; no encoding or disk writes.
+Record defaults: VideoToolbox on macOS, libx264 elsewhere; 20000 us exposure.
+Record requires FFmpeg in PATH (or ZWO_FFMPEG); output must not exist.
 Running without arguments lists camera properties and controls.
 ";
 
@@ -56,6 +61,39 @@ fn run() -> Result<(), Box<dyn Error>> {
             dimensions: Some((width.parse::<c_int>()?, height.parse::<c_int>()?)),
             exposure_us: exposure.parse::<c_long>()?,
         },
+        [cmd, width, height, seconds] if cmd == "benchmark" => Command::Benchmark {
+            dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
+            seconds: seconds.parse::<u64>()?,
+            exposure_us: 20_000,
+        },
+        [cmd, width, height, seconds, exposure] if cmd == "benchmark" => Command::Benchmark {
+            dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
+            seconds: seconds.parse::<u64>()?,
+            exposure_us: exposure.parse::<c_long>()?,
+        },
+        [cmd, output, width, height, fps, seconds, rest @ ..]
+            if cmd == "record" && rest.len() <= 2 =>
+        {
+            Command::Record(RecordOptions {
+                output: Path::new(output),
+                dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
+                fps: fps.parse::<u32>()?,
+                seconds: seconds.parse::<u64>()?,
+                encoder: rest
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or(if cfg!(target_os = "macos") {
+                        "h264_videotoolbox"
+                    } else {
+                        "libx264"
+                    }),
+                exposure_us: rest
+                    .get(1)
+                    .map(|s| s.parse::<c_long>())
+                    .transpose()?
+                    .unwrap_or(20_000),
+            })
+        }
         _ => return Err(USAGE.into()),
     };
 

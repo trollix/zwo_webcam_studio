@@ -1,4 +1,4 @@
-//! First video-frame capture and lossless PNG export.
+//! Native video-frame acquisition, PNG export and throughput benchmark.
 
 use super::{AsiCameraInfo, AsiControlCaps, CameraFn, OpenCamera, check, image_format_name};
 use libloading::{Library, Symbol};
@@ -7,10 +7,10 @@ use std::ffi::{c_int, c_long};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const RAW8: c_int = 0;
-const RGB24: c_int = 1;
+pub(super) const RGB24: c_int = 1;
 const Y8: c_int = 3;
 const EXPOSURE: c_int = 1;
 const BIN: c_int = 1;
@@ -43,7 +43,7 @@ impl Drop for VideoCapture<'_> {
     }
 }
 
-fn choose_format(info: &AsiCameraInfo) -> Result<c_int, Box<dyn Error>> {
+pub(super) fn choose_format(info: &AsiCameraInfo) -> Result<c_int, Box<dyn Error>> {
     let supports = |format| {
         info.supported_video_format
             .iter()
@@ -158,27 +158,41 @@ fn encode_png(
     Ok(encoded)
 }
 
-pub(super) fn capture_png(
+type GetFrameFn = unsafe extern "C" fn(c_int, *mut u8, c_long, c_int) -> c_int;
+
+pub(super) struct FrameReader<'lib> {
+    id: c_int,
+    get_frame: Symbol<'lib, GetFrameFn>,
+    pub(super) pixels: Vec<u8>,
+    sdk_len: c_long,
+    timeout: c_int,
+}
+
+impl FrameReader<'_> {
+    pub(super) fn read(&mut self) -> c_int {
+        // The vector is allocated once and is not resized while capturing.
+        unsafe {
+            (self.get_frame)(
+                self.id,
+                self.pixels.as_mut_ptr(),
+                self.sdk_len,
+                self.timeout,
+            )
+        }
+    }
+}
+
+pub(super) fn with_video<T>(
     lib: &Library,
     info: &AsiCameraInfo,
-    output: &Path,
     requested: Option<(c_int, c_int)>,
     exposure_us: c_long,
-) -> Result<(), Box<dyn Error>> {
-    if !output
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("png"))
-    {
-        return Err("Output filename must end in .png".into());
-    }
-    if output.try_exists()? {
-        return Err(format!("Output already exists: {}", output.display()).into());
-    }
+    acquire: impl FnOnce(&mut FrameReader<'_>) -> Result<T, Box<dyn Error>>,
+) -> Result<(Vec<u8>, T, c_int), Box<dyn Error>> {
     let (width, height) = dimensions(info, requested)?;
     let format = choose_format(info)?;
     let id = info.camera_id;
-    let (mut pixels, elapsed) = unsafe {
+    unsafe {
         let open: Symbol<CameraFn> = lib.get(b"ASIOpenCamera\0")?;
         let init: Symbol<CameraFn> = lib.get(b"ASIInitCamera\0")?;
         let close: Symbol<CameraFn> = lib.get(b"ASICloseCamera\0")?;
@@ -189,8 +203,7 @@ pub(super) fn capture_png(
         let get_roi: Symbol<
             unsafe extern "C" fn(c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_int) -> c_int,
         > = lib.get(b"ASIGetROIFormat\0")?;
-        let get_frame: Symbol<unsafe extern "C" fn(c_int, *mut u8, c_long, c_int) -> c_int> =
-            lib.get(b"ASIGetVideoData\0")?;
+        let get_frame: Symbol<GetFrameFn> = lib.get(b"ASIGetVideoData\0")?;
 
         check(open(id), "ASIOpenCamera")?;
         let _camera = OpenCamera { id, close };
@@ -224,15 +237,45 @@ pub(super) fn capture_png(
             stop,
             active: true,
         };
+        let mut reader = FrameReader {
+            id,
+            get_frame,
+            pixels,
+            sdk_len,
+            timeout,
+        };
+        let result = acquire(&mut reader);
+        let stop_result = video.stop();
+        // Preserve the acquisition error if both operations fail.
+        let value = result?;
+        stop_result?;
+        Ok((reader.pixels, value, format))
+    }
+}
+
+pub(super) fn capture_png(
+    lib: &Library,
+    info: &AsiCameraInfo,
+    output: &Path,
+    requested: Option<(c_int, c_int)>,
+    exposure_us: c_long,
+) -> Result<(), Box<dyn Error>> {
+    if !output
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("png"))
+    {
+        return Err("Output filename must end in .png".into());
+    }
+    if output.try_exists()? {
+        return Err(format!("Output already exists: {}", output.display()).into());
+    }
+    let (width, height) = dimensions(info, requested)?;
+    let (mut pixels, elapsed, format) = with_video(lib, info, requested, exposure_us, |reader| {
         let started = Instant::now();
-        check(
-            get_frame(id, pixels.as_mut_ptr(), sdk_len, timeout),
-            "ASIGetVideoData",
-        )?;
-        let elapsed = started.elapsed();
-        video.stop()?;
-        (pixels, elapsed)
-    };
+        check(reader.read(), "ASIGetVideoData")?;
+        Ok(started.elapsed())
+    })?;
     println!(
         "Frame received in {:.2} ms",
         elapsed.as_secs_f64() * 1_000.0
@@ -247,6 +290,81 @@ pub(super) fn capture_png(
     file.write_all(&encoded)?;
     file.flush()?;
     println!("PNG saved: {} ({} bytes)", output.display(), encoded.len());
+    Ok(())
+}
+
+pub(super) fn benchmark(
+    lib: &Library,
+    info: &AsiCameraInfo,
+    requested: (c_int, c_int),
+    seconds: u64,
+    exposure_us: c_long,
+) -> Result<(), Box<dyn Error>> {
+    if !(1..=3600).contains(&seconds) {
+        return Err("Benchmark duration must be between 1 and 3600 seconds".into());
+    }
+    let duration = Duration::from_secs(seconds);
+    with_video(lib, info, Some(requested), exposure_us, |reader| {
+        println!("Benchmark: {seconds} s (one warm-up frame excluded)");
+        check(reader.read(), "ASIGetVideoData (warm-up)")?;
+
+        let started = Instant::now();
+        let mut frames = 0_u64;
+        let mut read_time = Duration::ZERO;
+        let mut failure = None;
+
+        while started.elapsed() < duration {
+            let before = Instant::now();
+            let result = reader.read();
+            if result != 0 {
+                failure = Some(result);
+                break;
+            }
+            read_time += before.elapsed();
+            frames += 1;
+        }
+
+        let elapsed = started.elapsed().as_secs_f64();
+        let fps = if elapsed > 0.0 {
+            frames as f64 / elapsed
+        } else {
+            0.0
+        };
+        let total_bytes = u128::from(frames) * reader.pixels.len() as u128;
+        let mb_per_second = if elapsed > 0.0 {
+            total_bytes as f64 / 1_000_000.0 / elapsed
+        } else {
+            0.0
+        };
+        println!();
+        println!("========================================");
+        println!("BENCHMARK RESULTS");
+        println!("========================================");
+        println!("Target duration    : {seconds} s");
+        println!("Measured duration  : {elapsed:.3} s");
+        println!("Frames received    : {frames}");
+        println!("Frame rate         : {fps:.2} FPS");
+        println!("Bytes per frame    : {}", reader.pixels.len());
+        println!(
+            "Payload received   : {:.2} MB",
+            total_bytes as f64 / 1_000_000.0
+        );
+        println!("Payload throughput : {mb_per_second:.2} MB/s");
+        if frames > 0 {
+            println!(
+                "Mean frame wait    : {:.2} ms",
+                read_time.as_secs_f64() * 1_000.0 / frames as f64
+            );
+        } else {
+            println!("Mean frame wait    : N/A");
+        }
+        println!("SDK read errors    : {}", u8::from(failure.is_some()));
+        println!("========================================");
+        if let Some(code) = failure {
+            return Err(format!("Benchmark interrupted: ASIGetVideoData error {code}").into());
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 

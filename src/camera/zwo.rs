@@ -4,6 +4,8 @@ use std::ffi::{CStr, c_char, c_int, c_long};
 use std::path::Path;
 
 mod capture;
+mod record;
+pub use record::RecordOptions;
 
 #[derive(Clone, Copy)]
 pub enum Command<'a> {
@@ -14,6 +16,12 @@ pub enum Command<'a> {
         dimensions: Option<(c_int, c_int)>,
         exposure_us: c_long,
     },
+    Benchmark {
+        dimensions: (c_int, c_int),
+        seconds: u64,
+        exposure_us: c_long,
+    },
+    Record(RecordOptions<'a>),
     Get(&'a str),
     Set {
         name: &'a str,
@@ -406,7 +414,11 @@ pub fn probe(path: &Path, command: Command<'_>) -> Result<(), Box<dyn Error>> {
 
         if matches!(
             command,
-            Command::Get(_) | Command::Set { .. } | Command::Capture { .. }
+            Command::Get(_)
+                | Command::Set { .. }
+                | Command::Capture { .. }
+                | Command::Benchmark { .. }
+                | Command::Record(_)
         ) && count != 1
         {
             return Err(format!(
@@ -437,6 +449,14 @@ pub fn probe(path: &Path, command: Command<'_>) -> Result<(), Box<dyn Error>> {
                 } => {
                     capture::capture_png(&lib, &info, output, dimensions, exposure_us)?;
                 }
+                Command::Benchmark {
+                    dimensions,
+                    seconds,
+                    exposure_us,
+                } => {
+                    capture::benchmark(&lib, &info, dimensions, seconds, exposure_us)?;
+                }
+                Command::Record(options) => record::record_mp4(&lib, &info, options)?,
                 _ => inspect_controls(&lib, info.camera_id, command)?,
             }
         }
