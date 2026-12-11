@@ -5,29 +5,149 @@
 <title>ZWO Camera Studio</title>
 <style>
 :root{color-scheme:dark;--bg:#101620;--panel:#192332;--line:#344257;--text:#eaf1f8;--muted:#a8b7c9;--blue:#77b7ff;--green:#73d6a5}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:20px 28px;border-bottom:1px solid var(--line)}h1{font-size:21px;margin:0}h2{font-size:17px;margin:0 0 12px}.muted{color:var(--muted);font-size:13px}.brand{color:var(--blue)}main{max-width:1600px;margin:auto;padding:22px;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr);gap:20px;align-items:start}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}.screen{background:#000;aspect-ratio:16/9;border-radius:8px;overflow:hidden}.screen iframe{width:100%;height:100%;border:0}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}button,input,select{font:inherit;border:1px solid var(--line);border-radius:6px;background:#101620;color:var(--text);padding:7px 9px}button{cursor:pointer;background:#254b74}button:disabled,input:disabled{opacity:.5;cursor:default}input[type=number]{width:100%;min-width:0}input[type=checkbox]{accent-color:#77b7ff}a{color:var(--blue)}.links{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px}.control{padding:12px 0;border-top:1px solid var(--line)}.control-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.value{color:var(--green);font-variant-numeric:tabular-nums;text-align:right}.edit{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;margin-top:8px}.auto{white-space:nowrap;font-size:13px}.status{font-size:13px;margin:0;color:var(--muted)}.error{color:#ffb4a9}.notice{font-size:12px;color:var(--muted);border-top:1px solid var(--line);margin-top:16px;padding-top:12px}details{margin-top:12px}summary{cursor:pointer;color:var(--blue)}@media(max-width:850px){main{grid-template-columns:1fr;padding:12px}header{padding:16px}h1{font-size:18px}}
+.video-settings{margin-top:20px;border-top:1px solid var(--line);padding-top:16px}.video-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.video-grid label{display:grid;gap:4px;font-size:13px;color:var(--muted)}.video-grid select{width:100%;min-width:0}.video-stats{color:var(--green);font-variant-numeric:tabular-nums;margin:10px 0}.video-grid .wide{grid-column:1/-1}.sensor-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:12px 0}.sensor-summary strong{display:block;color:var(--blue);font-size:19px;font-variant-numeric:tabular-nums}.sensor-summary button{font-size:13px}
 </style>
 </head>
 <body>
-<header><div><h1><span class="brand">ZWO</span> Camera Studio</h1><div class="muted">Live camera control · alpha.4</div></div><div id="connection" role="status" class="muted">Connecting…</div></header>
+<header><div><h1><span class="brand">ZWO</span> Camera Studio</h1><div class="muted" data-t="subtitle"></div></div><div style="display:flex;align-items:center;gap:12px"><div id="connection" role="status" class="muted"></div><select id="language" aria-label="Language / Langue"><option value="en">English</option><option value="fr">Français</option></select></div></header>
 <main>
-<section class="panel"><div class="toolbar"><h2>Live preview</h2><select id="protocol" aria-label="Preview protocol"><option value="webrtc">WebRTC</option><option value="hls">HLS</option></select></div><div class="screen"><iframe id="preview" title="Live camera video" allow="autoplay; fullscreen" allowfullscreen></iframe></div><div class="links"><a id="external" target="_blank" rel="noopener">Open preview separately</a><a href="rtsp://127.0.0.1:8554/zwo">RTSP</a></div><p class="notice">Live stream uses MediaMTX. The control panel is local to this computer; video viewers may be accessible on the LAN.</p></section>
-<section class="panel"><div class="toolbar"><h2>Camera controls</h2><button id="refresh">Refresh</button></div><p id="status" class="status" role="status">Reading camera…</p><div id="primary"></div><details><summary>Other SDK controls</summary><div id="other"></div></details><p class="notice">Manual exposure is in microseconds (µs); temperature is in tenths of a degree Celsius. This live UI limits exposure to 1 second and auto-exposure maximum to 1000 ms. Changes are not saved across restarts.</p></section>
+<section class="panel"><div class="toolbar"><h2 data-t="preview"></h2><select id="protocol" aria-label="Preview protocol"><option value="webrtc">WebRTC</option><option value="hls">HLS</option></select></div><div class="screen"><iframe id="preview" title="Live camera video" allow="autoplay; fullscreen" allowfullscreen></iframe></div><div class="links"><a id="external" target="_blank" rel="noopener" data-t="external"></a><a id="rtsp">RTSP</a></div><p class="notice" data-t="network"></p>
+<div class="video-settings"><h2 data-t="videoSettings"></h2><div class="sensor-summary"><div><div class="muted" data-t="sensorMax"></div><strong id="sensor-resolution">…</strong></div><button id="video-full" type="button" data-t="fullResolution" disabled></button></div><p id="video-active" class="muted"></p><p id="video-saved" class="muted"></p><p id="video-stats" class="video-stats" aria-live="off"></p><form id="video-form"><div class="video-grid">
+<label><span data-t="width"></span><input id="video-width" type="number" min="8" max="16384" step="8" required></label>
+<label><span data-t="height"></span><input id="video-height" type="number" min="2" max="16384" step="2" required></label>
+<label><span data-t="targetFps"></span><input id="video-fps" type="number" min="1" max="120" step="1" required></label>
+<label><span data-t="bitrate"></span><input id="video-bitrate" type="number" min="250" max="100000" step="1" required></label>
+<label class="wide"><span data-t="encoder"></span><select id="video-encoder" required></select></label>
+</div><button id="video-save" type="submit" data-t="saveVideo" disabled></button> <button id="video-restart" type="button" data-t="restartVideo" disabled></button></form><p id="encoder-warning" class="notice" role="status"></p><p id="video-status" class="status" role="status"></p><p class="notice" data-t="videoHint"></p></div></section>
+<section class="panel"><div class="toolbar"><h2 data-t="controls"></h2><div><button id="refresh" data-t="refresh"></button> <button id="save" data-t="save"></button></div></div><p id="status" class="status" role="status"></p><div id="primary"></div><details><summary data-t="other"></summary><div id="other"></div></details><p class="notice" data-t="limits"></p></section>
 </main>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
+const words={
+ en:{subtitle:'Live camera control · beta.1',preview:'Live preview',external:'Open preview separately',network:'Live stream uses MediaMTX. Video viewing is not authenticated. Use a trusted network.',controls:'Camera controls',refresh:'Refresh',save:'Save settings',other:'Other SDK controls',limits:'Exposure is in microseconds (µs); temperature is displayed in °C. Live exposure is limited to 1 second and auto-exposure maximum to 1000 ms. Save settings to restore the current editable controls at the next startup of the same model.',connecting:'Connecting…',connected:'Camera connected',disconnected:'Camera unavailable',reading:'Reading camera…',updated:'Values updated.',saved:'Camera settings saved.',refreshing:'Refreshing…',unavailable:'Unavailable',auto:'Auto',range:'SDK range',default:'default',apply:'Apply',invalid:'Enter a whole number in the allowed range.',changed:'Control updated:',readonly:'Read only',noteditable:'Not editable during live streaming',flicker:'Anti-flicker exposure presets',off:'Custom',hint:'Select a duration, then click Apply. Presets switch exposure to manual. 50/60 Hz presets may reduce flicker from 100/120 Hz lighting; they cannot correct every LED driver.',protocol:'Preview protocol',video:'Live camera video',names:{}},
+ fr:{subtitle:'Pilotage de la caméra en direct · beta.1',preview:'Aperçu en direct',external:'Ouvrir la vidéo séparément',network:'Diffusion via MediaMTX. La lecture vidéo n’est pas authentifiée. Utiliser un réseau de confiance.',controls:'Réglages de la caméra',refresh:'Actualiser',save:'Enregistrer les réglages',other:'Autres paramètres du SDK',limits:'Exposition en microsecondes (µs), température affichée en °C. Exposition en direct limitée à 1 seconde et exposition automatique maximale à 1000 ms. Enregistre les réglages pour les restaurer au prochain démarrage du même modèle.',connecting:'Connexion…',connected:'Caméra connectée',disconnected:'Caméra indisponible',reading:'Lecture de la caméra…',updated:'Valeurs actualisées.',saved:'Réglages enregistrés.',refreshing:'Actualisation…',unavailable:'Indisponible',auto:'Auto',range:'Plage SDK',default:'défaut',apply:'Appliquer',invalid:'Saisir un nombre entier dans la plage autorisée.',changed:'Réglage appliqué :',readonly:'Lecture seule',noteditable:'Non modifiable pendant la diffusion',flicker:'Préréglages anti-scintillement',off:'Personnalisé',hint:'Choisir une durée puis cliquer sur Appliquer. Ces préréglages passent en exposition manuelle. Les durées 50/60 Hz peuvent réduire le scintillement des éclairages modulés à 100/120 Hz, mais pas de toutes les LED.',protocol:'Protocole vidéo',video:'Vidéo en direct',names:{Gain:'Gain',Exposure:'Exposition',WB_R:'Balance des blancs rouge',WB_B:'Balance des blancs bleu',Temperature:'Température',AutoExpMaxGain:'Gain automatique maximal',AutoExpMaxExpMS:'Exposition automatique maximale',AutoExpTargetBrightness:'Luminosité cible',Offset:'Décalage (Offset)',Flip:'Retournement',BandWidth:'Bande passante USB'}}
+};
+Object.assign(words.en,{videoSettings:'Video settings',width:'Width (px)',height:'Height (px)',targetFps:'Target FPS',bitrate:'Target bitrate (kbit/s)',encoder:'H.264 encoder',saveVideo:'Save for next restart',videoHint:'Video changes apply after stopping and running serve without arguments. Select an encoder available on this computer. The SDK may impose additional ROI restrictions. Camera controls are saved separately.',activeVideo:'Active stream:',pendingVideo:'Saved settings differ from the current stream. Restart required.',videoSaved:'Video settings saved for the next restart.',videoReady:'Settings for the next restart.',actualFps:'Measured FPS',sentFrames:'Frames sent',sensorMax:'Maximum sensor resolution',fullResolution:'Full resolution'});
+Object.assign(words.fr,{videoSettings:'Configuration vidéo',width:'Largeur (px)',height:'Hauteur (px)',targetFps:'FPS demandés',bitrate:'Débit cible (kbit/s)',encoder:'Encodeur H.264',saveVideo:'Enregistrer pour le prochain démarrage',videoHint:'Les changements vidéo sont appliqués après arrêt puis relance de serve sans argument. Choisir un encodeur disponible sur cet ordinateur. Le SDK peut imposer des contraintes supplémentaires de résolution. Les réglages du capteur sont enregistrés séparément.',activeVideo:'Flux actuel :',pendingVideo:'Les réglages enregistrés diffèrent du flux actuel. Redémarrage nécessaire.',videoSaved:'Configuration vidéo enregistrée pour le prochain démarrage.',videoReady:'Réglages du prochain démarrage.',actualFps:'FPS mesurés',sentFrames:'Images envoyées',sensorMax:'Résolution maximale du capteur',fullResolution:'Pleine résolution'});
+Object.assign(words.en,{saveVideo:'Save for next startup',restartVideo:'Apply (test without saving)',restartingVideo:'Restarting stream…',videoApplied:'Stream restarted. Video settings were not saved.',videoHint:'Apply tests the entered settings immediately without saving them. Save stores the entered settings for the next startup without restarting the stream. Camera controls are saved separately. The video may briefly disconnect when applying.',pendingVideo:'Active and saved settings differ.',savedVideo:'Saved for next startup:',noSavedVideo:'No saved video settings; startup defaults apply.',videoReady:'Ready to test or save settings.'});
+Object.assign(words.fr,{saveVideo:'Enregistrer',restartVideo:'Appliquer (tester sans enregistrer)',restartingVideo:'Redémarrage du flux…',videoApplied:'Flux redémarré. Les réglages vidéo n’ont pas été enregistrés.',videoHint:'Appliquer permet de tester immédiatement les réglages saisis, sans les enregistrer. Enregistrer mémorise les réglages saisis pour le prochain démarrage, sans interrompre le flux. Les réglages du capteur sont sauvegardés séparément. La vidéo peut être brièvement interrompue lors de l’application.',pendingVideo:'Les réglages actifs diffèrent des réglages enregistrés.',savedVideo:'Enregistré pour le prochain démarrage :',noSavedVideo:'Aucun réglage vidéo enregistré ; les valeurs par défaut seront utilisées au démarrage.',videoReady:'Prêt à tester ou à enregistrer les réglages.'});
+let lang=navigator.language.toLowerCase().startsWith('fr')?'fr':'en';
+try{const saved=localStorage.getItem('zwo-language');if(saved==='en'||saved==='fr')lang=saved;}catch{}
+const t=key=>words[lang][key]??key;
+const labelName=name=>words[lang].names[name]??name;
 const primary=new Set(['Gain','Exposure','WB_R','WB_B','Temperature','AutoExpMaxGain','AutoExpMaxExpMS','AutoExpTargetBrightness']);
-const rows=new Map();let busy=false;
-function preview(){const p=$('protocol').value;const url='http://127.0.0.1:'+(p==='hls'?8888:8889)+'/zwo/';$('preview').src=url;$('external').href=url;}
+const rows=new Map();let busy=false, connection='connecting', message={key:'reading',extra:'',error:false,raw:false}, lastData=[];
+const presets=[['50 Hz · 10 ms',10000],['50 Hz · 20 ms',20000],['50 Hz · 40 ms',40000],['50 Hz · 50 ms',50000],['60 Hz · 8.33 ms',8333],['60 Hz · 16.67 ms',16667],['60 Hz · 25 ms',25000],['60 Hz · 33.33 ms',33333]];
+function preview(){const p=$('protocol').value;const url='http://'+location.hostname+':'+(p==='hls'?__HLS_PORT__:__WEBRTC_PORT__)+'/zwo/';$('rtsp').href='rtsp://'+location.hostname+':__RTSP_PORT__/zwo';$('preview').src=url;$('external').href=url;}
 $('protocol').onchange=preview;preview();
-function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error);}
-function display(c){if(c.current===null)return 'Unavailable';if(c.name==='Temperature')return (c.current/10).toFixed(1)+' °C';if(c.name==='Exposure')return c.current+' µs ('+(c.current/1000).toFixed(2)+' ms)';return String(c.current);}
+function showStatus(){ $('status').textContent=(message.raw?message.key:t(message.key))+(message.extra?' '+message.extra:'');$('status').classList.toggle('error',message.error); }
+function status(key,error=false,extra='',raw=false){message={key,error,extra,raw};showStatus();}
+function showConnection(){ $('connection').textContent=t(connection); }
+function display(c){if(c.current===null)return t('unavailable');if(c.name==='Temperature')return (c.current/10).toLocaleString(lang,{minimumFractionDigits:1,maximumFractionDigits:1})+' °C';if(c.name==='Exposure')return c.current+' µs ('+(c.current/1000).toLocaleString(lang,{maximumFractionDigits:3})+' ms)';return String(c.current);}
 function element(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
-function sync(row,c){row.value.textContent=display(c)+(c.auto?' · Auto':'');row.desc.textContent=c.description+' | SDK range '+c.min+' – '+c.max+' · default '+c.default;if(row.input&&!row.dirty&&document.activeElement!==row.input){row.input.value=c.current??'';row.auto.checked=!!c.auto;row.input.disabled=row.auto.checked;}}
-function create(c){const root=element('div',undefined,'control'),head=element('div',undefined,'control-head'),name=element('strong',c.name),value=element('span','', 'value'),desc=element('div','','muted');head.append(name,value);root.append(head,desc);const row={root,value,desc,dirty:false,input:null,auto:null};if(c.live_writable){const edit=element('div',undefined,'edit'),input=element('input');input.type='number';input.step='1';input.min=String(c.min);input.max=String(c.name==='Exposure'?Math.min(c.max,1000000):c.name==='AutoExpMaxExpMS'?Math.min(c.max,1000):c.max);input.setAttribute('aria-label',c.name+' value');const auto=element('input');auto.type='checkbox';auto.disabled=!c.auto_supported;const label=element('label',undefined,'auto');label.append(auto,document.createTextNode(' Auto'));const apply=element('button','Apply');row.input=input;row.auto=auto;input.oninput=()=>{row.dirty=true;};auto.onchange=()=>{row.dirty=true;input.disabled=auto.checked;};apply.onclick=async()=>{if(busy)return;const value=input.valueAsNumber;if(!auto.checked&&(!input.checkValidity()||!Number.isSafeInteger(value))){status('Enter a whole number in the allowed range.',true);return;}busy=true;apply.disabled=true;try{const data=await api('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:c.name,value:auto.checked?null:value,auto:auto.checked})});row.dirty=false;render(data);status(c.name+' updated.');}catch(e){row.dirty=false;status(e.message,true);}finally{apply.disabled=false;busy=false;}};edit.append(input,label,apply);root.append(edit);}else{root.append(element('div',c.writable?'Not editable during live streaming':'Read only','muted'));}rows.set(c.name,row);$(primary.has(c.name)?'primary':'other').append(root);return row;}
-function render(data){for(const c of data){let row=rows.get(c.name);if(!row)row=create(c);sync(row,c);}}
+function syncPreset(row){if(!row.preset)return;const value=row.input.valueAsNumber;row.preset.value=!row.auto.checked&&presets.some(p=>p[1]===value)?String(value):'';}
+function sync(row,c){row.name.textContent=labelName(c.name);row.name.title=c.name;row.value.textContent=display(c)+(c.auto?' · '+t('auto'):'');row.desc.textContent=c.description+' | '+t('range')+' '+c.min+' – '+c.max+' · '+t('default')+' '+c.default;if(row.input){row.apply.textContent=t('apply');row.autoText.textContent=' '+t('auto');row.input.setAttribute('aria-label',labelName(c.name));if(!row.dirty&&document.activeElement!==row.input){row.input.value=c.current??'';row.auto.checked=!!c.auto;row.input.disabled=row.auto.checked;}if(row.preset){row.preset.options[0].textContent=t('off');row.presetLabel.textContent=t('flicker');row.hint.textContent=t('hint');syncPreset(row);}}else{row.readonly.textContent=t(c.writable?'noteditable':'readonly');}}
+function create(c){
+ const root=element('div',undefined,'control'),head=element('div',undefined,'control-head'),name=element('strong',c.name),value=element('span','','value'),desc=element('div','','muted');head.append(name,value);root.append(head,desc);const row={root,name,value,desc,dirty:false,input:null,auto:null};
+ if(c.live_writable){
+  const edit=element('div',undefined,'edit'),input=element('input');input.type='number';input.step='1';input.min=String(c.min);input.max=String(c.name==='Exposure'?Math.min(c.max,1000000):c.name==='AutoExpMaxExpMS'?Math.min(c.max,1000):c.max);const auto=element('input');auto.type='checkbox';auto.disabled=!c.auto_supported;const label=element('label',undefined,'auto'),autoText=document.createTextNode('');label.append(auto,autoText);const apply=element('button');Object.assign(row,{input,auto,autoText,apply});
+  input.oninput=()=>{row.dirty=true;syncPreset(row);};auto.onchange=()=>{row.dirty=true;input.disabled=auto.checked;syncPreset(row);};
+  apply.onclick=async()=>{if(busy)return;const value=input.valueAsNumber;if(!auto.checked&&(!input.checkValidity()||!Number.isSafeInteger(value))){status('invalid',true);return;}busy=true;apply.disabled=true;try{const data=await api('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:c.name,value:auto.checked?null:value,auto:auto.checked})});row.dirty=false;render(data);status('changed',false,labelName(c.name));}catch(e){row.dirty=false;status(e.message,true,'',true);}finally{apply.disabled=false;busy=false;}};
+  edit.append(input,label,apply);root.append(edit);
+  if(c.name==='Exposure'){
+   const presetLabel=element('label','','muted'),preset=element('select'),hint=element('p','','muted');preset.id='exposure-preset';presetLabel.htmlFor=preset.id;preset.style.width='100%';preset.style.marginTop='5px';const custom=element('option');custom.value='';preset.append(custom);
+   for(const [text,us] of presets){if(us<c.min||us>Number(input.max))continue;const option=element('option',text);option.value=String(us);preset.append(option);}
+   preset.onchange=()=>{if(!preset.value)return;row.dirty=true;auto.checked=false;input.disabled=false;input.value=preset.value;};
+   Object.assign(row,{preset,presetLabel,hint});root.append(presetLabel,preset,hint);
+  }
+ }else{row.readonly=element('div','','muted');root.append(row.readonly);}
+ rows.set(c.name,row);$(primary.has(c.name)?'primary':'other').append(root);return row;
+}
+function render(data){lastData=data;for(const c of data){let row=rows.get(c.name);if(!row)row=create(c);sync(row,c);}}
+function localize(){document.documentElement.lang=lang;$('language').value=lang;for(const el of document.querySelectorAll('[data-t]'))el.textContent=t(el.dataset.t);$('protocol').setAttribute('aria-label',t('protocol'));$('preview').title=t('video');showStatus();showConnection();render(lastData);renderVideo();}
+$('language').onchange=()=>{lang=$('language').value;try{localStorage.setItem('zwo-language',lang);}catch{}localize();};
 async function api(url,options){const response=await fetch(url,{cache:'no-store',...options});if(!response.ok){let detail;try{detail=(await response.json()).error;}catch{}throw Error(detail||'HTTP '+response.status);}return response.json();}
-async function refresh(){if(busy)return;busy=true;try{render(await api('/api/controls'));$('connection').textContent='Camera connected';if(!$('status').classList.contains('error'))status('Values updated.');}catch(e){$('connection').textContent='Camera unavailable';status(e.message,true);}finally{busy=false;}}
-$('refresh').onclick=()=>{status('Refreshing…');refresh();};refresh();setInterval(refresh,3000);
+async function refresh(){if(busy||videoData?.restarting)return;busy=true;try{render(await api('/api/controls'));connection='connected';showConnection();if(!message.error&&message.key!=='saved'&&message.key!=='changed')status('updated');}catch(e){connection='disconnected';showConnection();status(e.message,true,'',true);}finally{busy=false;}}
+$('save').onclick=async()=>{if(busy)return;busy=true;$('save').disabled=true;try{render(await api('/api/settings/save',{method:'POST',headers:{'Content-Type':'application/json'},body:'null'}));status('saved');}catch(e){status(e.message,true,'',true);}finally{$('save').disabled=false;busy=false;}};
+let videoData=null, videoInitialized=false, videoBusy=false, videoMessage='', videoError=false, videoMessageRaw=false, videoEpoch=0, videoPolling=false;
+const encoderLabels={h264_videotoolbox:'Apple VideoToolbox',h264_v4l2m2m:'V4L2 M2M',libx264:'x264 (CPU)',h264_nvenc:'NVIDIA NVENC',h264_qsv:'Intel Quick Sync',h264_amf:'AMD AMF'};
+const videoFields={width:'video-width',height:'video-height',fps:'video-fps',bitrate_kbps:'video-bitrate',encoder:'video-encoder'};
+function sameVideo(a,b){return Object.keys(videoFields).every(k=>a[k]===b[k]);}
+function videoSummary(c){return c.width+' × '+c.height+' · '+c.fps+' FPS · '+c.bitrate_kbps+' kbit/s · '+c.encoder;}
+function readVideoForm(){const config={};for(const [key,id] of Object.entries(videoFields))config[key]=key==='encoder'?$(id).value:$(id).valueAsNumber;return config;}
+function validVideoForm(config){return !!videoData?.encoders?.includes(config.encoder)&&Object.entries(config).every(([k,v])=>k==='encoder'||Number.isSafeInteger(v));}
+
+function fullDimensions(w,h){
+ if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<8||h<2)return null;
+ return {width:Math.floor(Math.min(w,16384)/8)*8,height:Math.floor(Math.min(h,16384)/2)*2};
+}
+$('video-full').onclick=()=>{
+ if(videoBusy||!videoData)return;
+ const full=fullDimensions(videoData.max_width,videoData.max_height);if(!full)return;
+ videoMessage='';videoError=false;
+ $('video-width').value=String(full.width);$('video-height').value=String(full.height);renderVideo();
+};
+function renderVideo(){
+ if(!videoData)return;
+ const {active,saved,max_width,max_height,frames,measured_fps,encoders,fallback_from,restarting,restart_error}=videoData;
+ const select=$('video-encoder');
+ const names=encoders??[];
+ if(Array.from(select.options,o=>o.value).join('|')!==names.join('|')){
+   const previous=select.value;
+   select.replaceChildren(...names.map(name=>new Option(encoderLabels[name]??name,name)));
+   if(names.includes(previous))select.value=previous;
+ }
+ $('encoder-warning').textContent=fallback_from?(lang==='fr'?'Encodeur de secours actif : ':'Fallback encoder active: ')+active.encoder+' ('+fallback_from+(lang==='fr'?' indisponible ou en échec au démarrage).':' unavailable or failed at startup).'):'';
+ $('video-active').textContent=t('activeVideo')+' '+videoSummary(active);
+ $('video-saved').textContent=saved?t('savedVideo')+' '+videoSummary(saved):t('noSavedVideo');
+ const hasLimits=Number.isSafeInteger(max_width)&&Number.isSafeInteger(max_height)&&max_width>0&&max_height>0;
+ $('sensor-resolution').textContent=hasLimits?max_width+' × '+max_height+' px · '+(max_width*max_height/1000000).toLocaleString(lang,{maximumFractionDigits:2})+' MP':t('unavailable');
+ const full=fullDimensions(max_width,max_height);
+ $('video-full').disabled=videoBusy||restarting||!full;
+ $('video-stats').textContent=t('actualFps')+' : '+(measured_fps===null?'…':measured_fps.toLocaleString(lang,{maximumFractionDigits:2}))+' | '+t('sentFrames')+' : '+frames.toLocaleString(lang);
+ if(full){$('video-width').max=String(full.width);$('video-height').max=String(full.height);}
+ if(!videoInitialized&&hasLimits&&names.includes(active.encoder)){
+   for(const [key,id] of Object.entries(videoFields))$(id).value=active[key];
+   videoInitialized=true;
+ }
+ const disabled=videoBusy||restarting||!hasLimits||!videoInitialized||!names.includes(select.value);
+ $('video-save').disabled=disabled;
+ $('video-restart').disabled=disabled;
+ for(const id of Object.values(videoFields))$(id).disabled=videoBusy||!!restarting;
+ $('video-status').textContent=restarting?t('restartingVideo'):restart_error?restart_error:videoMessage?(videoMessageRaw?videoMessage:t(videoMessage)):(saved&&!sameVideo(saved,active)?t('pendingVideo'):t('videoReady'));
+ $('video-status').classList.toggle('error',videoError||!!restart_error);
+}
+$('video-form').oninput=()=>{videoMessage='';videoError=false;renderVideo();};
+async function refreshVideo(){
+ if(videoBusy||videoPolling)return;
+ const epoch=videoEpoch;videoPolling=true;
+ try{
+   const next=await api('/api/video');
+   if(videoBusy||epoch!==videoEpoch)return;
+   const old=videoData;videoData=next;
+   if(old&&next.generation!==old.generation){
+     preview();
+     if(old.restarting&&!next.restarting&&!next.restart_error){videoMessage='videoApplied';videoMessageRaw=false;videoError=false;}
+     refresh();
+   }
+   renderVideo();
+ }catch(e){if(!videoData&&!videoBusy&&epoch===videoEpoch){$('video-status').textContent=e.message;$('video-save').disabled=true;$('video-restart').disabled=true;}}
+ finally{videoPolling=false;}
+}
+async function sendVideoConfig(url,save){
+ if(videoBusy||!videoData||videoData.restarting)return;
+ if(!$('video-form').reportValidity())return;
+ const config=readVideoForm();if(!validVideoForm(config))return;
+ videoEpoch++;videoBusy=true;videoMessage='';videoError=false;renderVideo();
+ try{
+   videoData=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});
+   if(save){videoMessage='videoSaved';videoMessageRaw=false;}
+ }catch(e){videoError=true;videoMessage=e.message;videoMessageRaw=true;}
+ finally{videoBusy=false;renderVideo();}
+}
+$('video-form').onsubmit=event=>{event.preventDefault();return sendVideoConfig('/api/video',true);};
+$('video-restart').onclick=()=>sendVideoConfig('/api/video/restart',false);
+$('refresh').onclick=()=>{status('refreshing');refresh();refreshVideo();};localize();refresh();refreshVideo();setInterval(refresh,3000);setInterval(refreshVideo,3000);
 </script>
 </body></html>

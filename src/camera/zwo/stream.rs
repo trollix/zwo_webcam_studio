@@ -27,6 +27,7 @@ pub struct StreamOptions<'a> {
     pub url: &'a str,
     pub dimensions: (c_int, c_int),
     pub fps: u32,
+    pub bitrate_kbps: u32,
     pub encoder: &'a str,
     pub exposure_us: c_long,
 }
@@ -44,6 +45,7 @@ pub(super) fn publish_rtsp(
         fps,
         encoder,
         exposure_us,
+        bitrate_kbps,
     } = options;
     if !(1..=120).contains(&fps) {
         return Err("Streaming requires 1..=120 FPS".into());
@@ -51,6 +53,10 @@ pub(super) fn publish_rtsp(
     if !url.starts_with("rtsp://") || url.len() <= "rtsp://".len() {
         return Err("Destination must be an rtsp:// URL".into());
     }
+    if !(250..=100_000).contains(&bitrate_kbps) {
+        return Err("Invalid stream bitrate".into());
+    }
+    let bitrate_arg = format!("{bitrate_kbps}k");
     let extra_args = encoder_args(encoder)?;
     let format = choose_format(info)?;
     let pixel_format = if format == RGB24 { "bgr24" } else { "gray" };
@@ -59,19 +65,24 @@ pub(super) fn publish_rtsp(
     let fps_arg = fps.to_string();
     let gop = (fps * 2).to_string();
     let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
-    let ffmpeg = std::env::var_os("ZWO_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let ffmpeg = crate::runtime::tool_path("ZWO_FFMPEG", "ffmpeg");
     if exposure_us as f64 / 1_000_000.0 > interval.as_secs_f64() {
         eprintln!("Warning: exposure is longer than the requested frame interval");
     }
-    println!("RTSP publisher: {encoder}; target {fps} FPS; 4 Mbit/s; Ctrl-C to stop");
+    println!("RTSP publisher: {encoder}; target {fps} FPS; {bitrate_kbps} kbit/s; Ctrl-C to stop");
 
     let (_, (frames, elapsed), _) =
         with_video(lib, info, Some(dimensions), exposure_us, |reader| {
             if STOP.load(Ordering::Relaxed) {
                 return Ok((0_u64, Duration::ZERO));
             }
+            if let Some(panel) = web.as_deref_mut() {
+                panel.set_sensor_limits(info.max_width, info.max_height);
+                panel.restore(lib, info.camera_id, super::c_string(&info.name));
+            }
             check(reader.read(), "ASIGetVideoData (warm-up)")?;
             let mut command = Command::new(&ffmpeg);
+            command.env_remove("ZWO_WEB_PASSWORD");
             command.args([
                 "-hide_banner",
                 "-loglevel",
@@ -93,7 +104,7 @@ pub(super) fn publish_rtsp(
                 "-pix_fmt",
                 "yuv420p",
                 "-b:v",
-                "4M",
+                &bitrate_arg,
                 "-g",
                 &gop,
                 "-bf",
@@ -145,6 +156,9 @@ pub(super) fn publish_rtsp(
                 }
                 if let Some(panel) = web.as_deref_mut() {
                     panel.poll(lib, info.camera_id);
+                    if panel.prepare_restart(lib, info.camera_id) {
+                        break;
+                    }
                 }
                 check(reader.read(), "ASIGetVideoData (stream)")?;
                 if STOP.load(Ordering::Relaxed) {
@@ -157,6 +171,12 @@ pub(super) fn publish_rtsp(
                 if period >= Duration::from_secs(5) {
                     let rate = (frames - last_frames) as f64 / period.as_secs_f64();
                     println!("Frames sent: {frames}; acquisition rate: {rate:.2} FPS");
+                    if let Some(panel) = web.as_deref_mut() {
+                        panel.set_stats(frames, rate);
+                        if last_frames == 0 {
+                            panel.stream_started();
+                        }
+                    }
                     last_report = now;
                     last_frames = frames;
                 }

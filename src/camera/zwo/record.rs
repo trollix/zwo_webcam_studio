@@ -90,7 +90,7 @@ pub(super) fn record_mp4(
     let size = format!("{width}x{height}");
     let fps_arg = fps.to_string();
     let total_frames = seconds * u64::from(fps);
-    let ffmpeg = std::env::var_os("ZWO_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let ffmpeg = crate::runtime::tool_path("ZWO_FFMPEG", "ffmpeg");
     if exposure_us as f64 / 1_000_000.0 > 1.0 / f64::from(fps) {
         eprintln!("Warning: exposure is longer than the requested frame interval");
     }
@@ -99,6 +99,7 @@ pub(super) fn record_mp4(
     let result = with_video(lib, info, Some(dimensions), exposure_us, |reader| {
         check(reader.read(), "ASIGetVideoData (warm-up)")?;
         let mut command = Command::new(&ffmpeg);
+        command.env_remove("ZWO_WEB_PASSWORD");
         command.args([
             "-hide_banner",
             "-loglevel",

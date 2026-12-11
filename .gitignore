@@ -7,4 +7,6 @@
 /config.toml
 
 # Proprietary SDK binaries
-/vendor/zwo/
+/vendor/zwo//video.toml
+/network.toml
+/dist/

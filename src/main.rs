@@ -1,4 +1,5 @@
 mod camera;
+mod runtime;
 
 use camera::zwo::{Command, RecordOptions, StreamOptions};
 use std::error::Error;
@@ -27,21 +28,23 @@ Record defaults: VideoToolbox on macOS, libx264 elsewhere; 20000 us exposure.
 Record requires FFmpeg in PATH (or ZWO_FFMPEG); output must not exist.
 Stream defaults: VideoToolbox on macOS, libx264 elsewhere; 20000 us exposure.
 Stream publishes to a running RTSP server; Ctrl-C requests a clean stop.
-Serve starts and stops its own MediaMTX (PATH or ZWO_MEDIAMTX).
-Serve includes a local control panel at http://127.0.0.1:8080/.
-Serve defaults: 1920x1080, 10 FPS, 20000 us; unauthenticated viewing on the LAN.
+Serve starts and stops its own MediaMTX (bundled runtime, PATH or ZWO_MEDIAMTX).
+Portable layout: runtime/ beside the executable; TOML files beside the executable.
+SDK override: ZWO_SDK.
+Serve includes a control panel at http://127.0.0.1:8080/ by default.
+Network settings: network.toml (or ZWO_NETWORK_CONFIG).
+Non-loopback web bind requires ZWO_WEB_PASSWORD; HTTP only, trusted encrypted network.
+Saved camera controls are restored from config.toml (or ZWO_CONFIG).
+Serve loads video.toml (or ZWO_VIDEO_CONFIG) when no video arguments are supplied.
+Explicit serve arguments override saved video settings; camera profile still applies.
+Serve defaults: 1920x1080, 10 FPS, 4000 kbit/s, 20000 us; unauthenticated viewing on the LAN.
 Running without arguments lists camera properties and controls.
 ";
 
 fn run() -> Result<(), Box<dyn Error>> {
     println!("ZWO Camera Studio v{}", env!("CARGO_PKG_VERSION"));
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(target_os = "macos")]
-    let sdk = "vendor/zwo/macos-arm64/libASICamera2.dylib";
-    #[cfg(target_os = "linux")]
-    let sdk = "vendor/zwo/linux-arm64/libASICamera2.so";
-    #[cfg(target_os = "windows")]
-    let sdk = "vendor/zwo/windows-amd64/ASICamera2.dll";
+    let sdk = runtime::sdk_path();
 
     if args.first().is_some_and(|arg| arg == "serve") {
         let (dimensions, fps, rest) = match &args[1..] {
@@ -54,6 +57,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             _ => return Err(USAGE.into()),
         };
         let options = StreamOptions {
+            bitrate_kbps: 4000,
             url: "rtsp://127.0.0.1:8554/zwo",
             dimensions,
             fps,
@@ -71,7 +75,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 .transpose()?
                 .unwrap_or(20_000),
         };
-        return camera::zwo::serve(Path::new(sdk), options);
+        return camera::zwo::serve(&sdk, options, args.len() == 1);
     }
     let command =
         match args.as_slice() {
@@ -140,6 +144,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             [cmd, url, width, height, fps, rest @ ..] if cmd == "stream" && rest.len() <= 2 => {
                 Command::Stream(StreamOptions {
+                    bitrate_kbps: 4000,
                     url,
                     dimensions: (width.parse::<c_int>()?, height.parse::<c_int>()?),
                     fps: fps.parse::<u32>()?,
@@ -160,7 +165,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             _ => return Err(USAGE.into()),
         };
 
-    camera::zwo::probe(Path::new(sdk), command)
+    camera::zwo::probe(&sdk, command)
 }
 
 fn main() {

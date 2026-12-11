@@ -1,5 +1,10 @@
-//! Local HTTP control panel. Only the acquisition thread calls the ZWO SDK.
-use super::{AsiControlCaps, c_string, check};
+//! HTTP control panel. Only the acquisition thread calls the ZWO SDK.
+use super::network::NetworkConfig;
+use super::video_config::VideoConfig;
+use super::{
+    AsiControlCaps, c_string, check,
+    profile::{Profile, Setting},
+};
 use axum::{
     Json, Router,
     extract::State,
@@ -7,8 +12,17 @@ use axum::{
     response::Html,
     routing::{get, post},
 };
+use axum::{
+    extract::Request as HttpRequest,
+    http::header,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use libloading::{Library, Symbol};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::{
     error::Error,
     ffi::{c_int, c_long},
@@ -16,6 +30,7 @@ use std::{
     thread,
     time::Duration,
 };
+use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, oneshot};
 
 const LIVE_EXPOSURE_LIMIT_US: i64 = 1_000_000;
@@ -46,6 +61,7 @@ struct Update {
 enum Operation {
     List,
     Set(Update),
+    Save,
 }
 type ResultData = Result<Vec<Control>, String>;
 struct Request {
@@ -53,6 +69,132 @@ struct Request {
     reply: oneshot::Sender<ResultData>,
 }
 type Sender = mpsc::Sender<Request>;
+#[derive(Clone)]
+struct HttpState {
+    sender: Sender,
+    video: Arc<Mutex<VideoState>>,
+    network: NetworkConfig,
+}
+struct VideoState {
+    path: PathBuf,
+    active: VideoConfig,
+    saved: Option<VideoConfig>,
+    max_width: Option<i32>,
+    max_height: Option<i32>,
+    frames: u64,
+    measured_fps: Option<f64>,
+    encoders: Vec<String>,
+    fallback_from: Option<String>,
+    restart_pending: Option<VideoConfig>,
+    restarting: bool,
+    restart_error: Option<String>,
+    generation: u64,
+}
+async fn video_state(State(state): State<HttpState>) -> Result<Json<serde_video::View>, ApiError> {
+    let video = state
+        .video
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Video state unavailable"))?;
+    Ok(Json(serde_video::View::from(&*video)))
+}
+// Owned snapshot, so no mutex guard survives the handler.
+mod serde_video {
+    use super::*;
+    #[derive(Serialize)]
+    pub(super) struct View {
+        active: VideoConfig,
+        saved: Option<VideoConfig>,
+        max_width: Option<i32>,
+        max_height: Option<i32>,
+        frames: u64,
+        measured_fps: Option<f64>,
+        encoders: Vec<String>,
+        fallback_from: Option<String>,
+        restarting: bool,
+        restart_error: Option<String>,
+        generation: u64,
+    }
+    impl From<&VideoState> for View {
+        fn from(v: &VideoState) -> Self {
+            Self {
+                active: v.active.clone(),
+                saved: v.saved.clone(),
+                max_width: v.max_width,
+                max_height: v.max_height,
+                frames: v.frames,
+                measured_fps: v.measured_fps,
+                encoders: v.encoders.clone(),
+                fallback_from: v.fallback_from.clone(),
+                restarting: v.restarting,
+                restart_error: v.restart_error.clone(),
+                generation: v.generation,
+            }
+        }
+    }
+}
+// Saving and applying intentionally have independent effects.
+fn validate_video_request(video: &VideoState, config: &VideoConfig) -> Result<(), ApiError> {
+    if video.restarting {
+        return Err(api_error(StatusCode::CONFLICT, "Video restart in progress"));
+    }
+    config
+        .validate()
+        .map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))?;
+    if !video.encoders.contains(&config.encoder) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Encoder not available in this FFmpeg build",
+        ));
+    }
+    let (Some(w), Some(h)) = (video.max_width, video.max_height) else {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Camera limits not yet available",
+        ));
+    };
+    if config.width > w || config.height > h {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            format!("Resolution exceeds camera maximum {w}x{h}"),
+        ));
+    }
+    Ok(())
+}
+fn queue_video_restart(video: &mut VideoState, config: VideoConfig) -> Result<(), ApiError> {
+    validate_video_request(video, &config)?;
+    // Never update the saved configuration or write video.toml here.
+    video.restart_pending = Some(config);
+    video.restarting = true;
+    video.restart_error = None;
+    Ok(())
+}
+async fn save_video(
+    State(state): State<HttpState>,
+    Json(config): Json<VideoConfig>,
+) -> Result<Json<serde_video::View>, ApiError> {
+    let mut video = state
+        .video
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Video state unavailable"))?;
+    validate_video_request(&video, &config)?;
+    config
+        .save(&video.path)
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    video.saved = Some(config);
+    video.restart_error = None;
+    Ok(Json(serde_video::View::from(&*video)))
+}
+async fn restart_video(
+    State(state): State<HttpState>,
+    Json(config): Json<VideoConfig>,
+) -> Result<Json<serde_video::View>, ApiError> {
+    let mut video = state
+        .video
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Video state unavailable"))?;
+    queue_video_restart(&mut video, config)?;
+    Ok(Json(serde_video::View::from(&*video)))
+}
 type ApiError = (StatusCode, Json<ErrorBody>);
 #[derive(Serialize)]
 struct ErrorBody {
@@ -88,28 +230,146 @@ async fn request(sender: Sender, operation: Operation) -> Result<Json<Vec<Contro
         )),
     }
 }
-async fn list(State(sender): State<Sender>) -> Result<Json<Vec<Control>>, ApiError> {
-    request(sender, Operation::List).await
+fn ensure_running(state: &HttpState) -> Result<(), ApiError> {
+    let video = state
+        .video
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Video state unavailable"))?;
+    if video.restarting {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Video restart in progress",
+        ));
+    }
+    Ok(())
+}
+async fn list(State(state): State<HttpState>) -> Result<Json<Vec<Control>>, ApiError> {
+    ensure_running(&state)?;
+    request(state.sender, Operation::List).await
 }
 async fn update(
-    State(sender): State<Sender>,
+    State(state): State<HttpState>,
     Json(update): Json<Update>,
 ) -> Result<Json<Vec<Control>>, ApiError> {
-    request(sender, Operation::Set(update)).await
+    ensure_running(&state)?;
+    request(state.sender, Operation::Set(update)).await
 }
-async fn index() -> Html<&'static str> {
-    Html(include_str!("web/index.html"))
+async fn save(
+    State(state): State<HttpState>,
+    Json(()): Json<()>,
+) -> Result<Json<Vec<Control>>, ApiError> {
+    ensure_running(&state)?;
+    request(state.sender, Operation::Save).await
+}
+async fn index(State(state): State<HttpState>) -> Html<String> {
+    Html(
+        include_str!("web/index.html")
+            .replace("__RTSP_PORT__", &state.network.rtsp_port.to_string())
+            .replace("__HLS_PORT__", &state.network.hls_port.to_string())
+            .replace("__WEBRTC_PORT__", &state.network.webrtc_port.to_string()),
+    )
+}
+
+fn credentials_match(header: &str, expected: &[u8]) -> bool {
+    let Some((scheme, encoded)) = header.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("Basic") {
+        return false;
+    }
+    STANDARD
+        .decode(encoded)
+        .is_ok_and(|bytes| bool::from(bytes.as_slice().ct_eq(expected)))
+}
+
+async fn authorize(
+    State(expected): State<Option<Arc<Vec<u8>>>>,
+    request: HttpRequest,
+    next: Next,
+) -> Response {
+    if let Some(expected) = expected {
+        let authorized = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| credentials_match(value, expected.as_slice()));
+        if !authorized {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(
+                    header::WWW_AUTHENTICATE,
+                    "Basic realm=\"ZWO Camera Studio\"",
+                )],
+                "Authentication required",
+            )
+                .into_response();
+        }
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+    #[test]
+    fn rejects_missing_or_incorrect_credentials() {
+        let expected = b"admin:test-password-1234";
+        assert!(credentials_match(
+            &format!("Basic {}", STANDARD.encode(expected)),
+            expected
+        ));
+        assert!(!credentials_match("Basic invalid!", expected));
+        assert!(!credentials_match(
+            &format!("Basic {}", STANDARD.encode(b"admin:wrong")),
+            expected
+        ));
+        assert!(!credentials_match("Bearer token", expected));
+    }
 }
 
 pub(super) struct WebServer {
     receiver: mpsc::Receiver<Request>,
+    video: Arc<Mutex<VideoState>>,
+    profile_path: PathBuf,
+    profile: Option<Profile>,
+    camera_model: Option<String>,
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl WebServer {
-    pub(super) fn start() -> Result<Self, Box<dyn Error>> {
-        // Deliberately local only until authentication is implemented.
-        let listener = TcpListener::bind(("127.0.0.1", 8080))?;
+    pub(super) fn start(
+        video_path: PathBuf,
+        active: VideoConfig,
+        saved: Option<VideoConfig>,
+        encoders: Vec<String>,
+        fallback_from: Option<String>,
+        network: NetworkConfig,
+        credentials: Option<Vec<u8>>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let video = Arc::new(Mutex::new(VideoState {
+            path: video_path,
+            active,
+            saved,
+            max_width: None,
+            max_height: None,
+            frames: 0,
+            measured_fps: None,
+            encoders,
+            fallback_from,
+            restart_pending: None,
+            restarting: false,
+            restart_error: None,
+            generation: 0,
+        }));
+        let profile_path = crate::runtime::config_path("ZWO_CONFIG", "config.toml");
+        let profile = Profile::load(&profile_path)
+            .map_err(|e| format!("Cannot load {}: {e}", profile_path.display()))?;
+        let listener = TcpListener::bind((network.web_bind, network.web_port))?;
         listener.set_nonblocking(true)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -120,7 +380,18 @@ impl WebServer {
             .route("/", get(index))
             .route("/api/controls", get(list))
             .route("/api/control", post(update))
-            .with_state(sender);
+            .route("/api/settings/save", post(save))
+            .route("/api/video", get(video_state).post(save_video))
+            .route("/api/video/restart", post(restart_video))
+            .layer(middleware::from_fn_with_state(
+                credentials.map(Arc::new),
+                authorize,
+            ))
+            .with_state(HttpState {
+                sender,
+                video: Arc::clone(&video),
+                network,
+            });
         let worker = thread::Builder::new()
             .name("zwo-web".into())
             .spawn(move || {
@@ -144,10 +415,184 @@ impl WebServer {
             })?;
         Ok(Self {
             receiver,
+            video,
+            profile_path,
+            profile,
+            camera_model: None,
             shutdown: Some(shutdown),
             worker: Some(worker),
         })
     }
+    pub(super) fn set_sensor_limits(&self, width: c_long, height: c_long) {
+        if let Ok(mut video) = self.video.lock() {
+            #[cfg(not(target_os = "windows"))]
+            {
+                video.max_width = i32::try_from(width).ok();
+                video.max_height = i32::try_from(height).ok();
+            }
+            #[cfg(target_os = "windows")]
+            {
+                video.max_width = Some(width);
+                video.max_height = Some(height);
+            }
+        }
+    }
+    pub(super) fn set_stats(&self, frames: u64, rate: f64) {
+        if let Ok(mut video) = self.video.lock() {
+            video.frames = frames;
+            video.measured_fps = Some(rate);
+        }
+    }
+    pub(super) fn restore(&mut self, lib: &Library, id: c_int, model: String) {
+        self.camera_model = Some(model.clone());
+        let Some(profile) = self.profile.clone() else {
+            println!("No saved profile: {}", self.profile_path.display());
+            return;
+        };
+        if profile.camera_model != model {
+            eprintln!(
+                "Saved profile is for {}; skipping restoration on {model}",
+                profile.camera_model
+            );
+            return;
+        }
+        let mut settings = profile.controls;
+        // Apply automatic exposure ceilings first; enable automatic modes last.
+        settings.sort_by_key(|s| {
+            if s.name == "AutoExpMaxExpMS" {
+                0
+            } else if s.auto {
+                2
+            } else {
+                1
+            }
+        });
+        let mut restored = 0;
+        for setting in settings {
+            let name = setting.name;
+            match apply_control(
+                lib,
+                id,
+                Update {
+                    name: name.clone(),
+                    value: Some(setting.value),
+                    auto: setting.auto,
+                },
+            ) {
+                Ok(_) => restored += 1,
+                Err(error) => eprintln!("Profile: {name} not restored: {error}"),
+            }
+        }
+        println!(
+            "Restored {restored} controls from {}",
+            self.profile_path.display()
+        );
+    }
+
+    fn snapshot(
+        &self,
+        lib: &Library,
+        id: c_int,
+    ) -> Result<(Profile, Vec<Control>), Box<dyn Error>> {
+        let camera_model = self
+            .camera_model
+            .clone()
+            .ok_or("Camera model unavailable")?;
+        let controls = read_controls(lib, id)?;
+        let mut settings = Vec::new();
+        for control in &controls {
+            if !control.live_writable {
+                continue;
+            }
+            let (Some(value), Some(auto)) = (control.current, control.auto) else {
+                continue;
+            };
+            if (control.name == "Exposure" && value > LIVE_EXPOSURE_LIMIT_US)
+                || (control.name == "AutoExpMaxExpMS" && value > LIVE_AUTO_LIMIT_MS)
+            {
+                continue;
+            }
+            settings.push(Setting {
+                name: control.name.clone(),
+                value,
+                auto,
+            });
+        }
+        if settings.is_empty() {
+            return Err("No writable controls available to save".into());
+        }
+        Ok((
+            Profile {
+                schema_version: 1,
+                camera_model,
+                controls: settings,
+            },
+            controls,
+        ))
+    }
+
+    fn save_profile(&self, lib: &Library, id: c_int) -> Result<Vec<Control>, Box<dyn Error>> {
+        let (profile, controls) = self.snapshot(lib, id)?;
+        profile.save(&self.profile_path)?;
+        println!(
+            "Saved {} controls to {}",
+            profile.controls.len(),
+            self.profile_path.display()
+        );
+        Ok(controls)
+    }
+
+    // Called only by the SDK owner, while the old camera session is still open.
+    pub(super) fn prepare_restart(&mut self, lib: &Library, id: c_int) -> bool {
+        if !self.video.lock().is_ok_and(|v| v.restart_pending.is_some()) {
+            return false;
+        }
+        match self.snapshot(lib, id) {
+            Ok((profile, _)) => {
+                self.profile = Some(profile);
+                true
+            }
+            Err(error) => {
+                if let Ok(mut v) = self.video.lock() {
+                    v.restart_pending = None;
+                    v.restarting = false;
+                    v.restart_error = Some(format!("Cannot preserve camera controls: {error}"));
+                }
+                false
+            }
+        }
+    }
+    pub(super) fn take_restart(&self) -> Option<VideoConfig> {
+        self.video.lock().ok()?.restart_pending.take()
+    }
+    pub(super) fn stage_restart(
+        &self,
+        active: VideoConfig,
+        fallback_from: Option<String>,
+        error: Option<String>,
+    ) {
+        if let Ok(mut v) = self.video.lock() {
+            v.active = active;
+            v.fallback_from = fallback_from;
+            v.restart_error = error;
+            v.frames = 0;
+            v.measured_fps = None;
+        }
+    }
+    pub(super) fn restarting(&self) -> bool {
+        self.video
+            .lock()
+            .is_ok_and(|v| v.restarting && v.restart_pending.is_none())
+    }
+    pub(super) fn stream_started(&self) {
+        if let Ok(mut v) = self.video.lock()
+            && v.restart_pending.is_none()
+        {
+            v.restarting = false;
+            v.generation = v.generation.wrapping_add(1);
+        }
+    }
+
     pub(super) fn poll(&mut self, lib: &Library, id: c_int) {
         // Limit work per frame. Never call SDK functions from an HTTP thread.
         for _ in 0..2 {
@@ -160,6 +605,7 @@ impl WebServer {
             let result = match req.operation {
                 Operation::List => read_controls(lib, id),
                 Operation::Set(update) => apply_control(lib, id, update),
+                Operation::Save => self.save_profile(lib, id),
             }
             .map_err(|error| error.to_string());
             let _ = req.reply.send(result);
@@ -308,4 +754,68 @@ fn apply_control(lib: &Library, id: c_int, update: Update) -> Result<Vec<Control
         return Err("Control readback differs from request; refresh to see actual value".into());
     }
     Ok(actual)
+}
+
+#[cfg(test)]
+mod video_request_tests {
+    use super::*;
+
+    fn sample() -> VideoConfig {
+        VideoConfig {
+            width: 1920,
+            height: 1080,
+            fps: 10,
+            bitrate_kbps: 4000,
+            encoder: "libx264".into(),
+        }
+    }
+
+    fn state(path: PathBuf, saved: Option<VideoConfig>) -> VideoState {
+        VideoState {
+            path,
+            active: sample(),
+            saved,
+            max_width: Some(1920),
+            max_height: Some(1080),
+            frames: 0,
+            measured_fps: None,
+            encoders: vec!["libx264".into()],
+            fallback_from: None,
+            restart_pending: None,
+            restarting: false,
+            restart_error: None,
+            generation: 0,
+        }
+    }
+
+    #[test]
+    fn apply_does_not_change_saved_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("video.toml");
+        let original = sample();
+        original.save(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut video = state(path.clone(), Some(original.clone()));
+        let mut requested = original.clone();
+        requested.fps = 5;
+        assert!(queue_video_restart(&mut video, requested.clone()).is_ok());
+        assert_eq!(video.restart_pending, Some(requested));
+        assert_eq!(video.saved, Some(original));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(queue_video_restart(&mut video, sample()).is_err());
+    }
+
+    #[test]
+    fn apply_works_without_a_saved_file_and_rejects_bad_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("video.toml");
+        let mut video = state(path.clone(), None);
+        let mut bad = sample();
+        bad.width = 3840;
+        assert!(queue_video_restart(&mut video, bad).is_err());
+        assert!(!video.restarting);
+        assert!(queue_video_restart(&mut video, sample()).is_ok());
+        assert!(video.saved.is_none());
+        assert!(!path.exists());
+    }
 }

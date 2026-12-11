@@ -4,9 +4,12 @@ use std::ffi::{CStr, c_char, c_int, c_long};
 use std::path::Path;
 
 mod capture;
+mod network;
+mod profile;
 mod record;
 mod serve;
 mod stream;
+mod video_config;
 mod web;
 pub use record::RecordOptions;
 pub use serve::serve;

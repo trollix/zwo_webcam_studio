@@ -1,7 +1,12 @@
 //! Start a private MediaMTX process and publish the ZWO camera to it.
 
+use super::network::NetworkConfig;
 use super::stream::{StreamOptions, install_stop_handler, stop_requested};
-use super::{Command, probe_inner, web::WebServer};
+use super::{
+    Command, probe_inner,
+    video_config::{VideoConfig, available_encoders, select_encoder},
+    web::WebServer,
+};
 use std::error::Error;
 use std::fs;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -45,12 +50,29 @@ paths:
 struct ConfigDir(PathBuf);
 
 impl ConfigDir {
-    fn create() -> Result<Self, Box<dyn Error>> {
+    fn create(network: &NetworkConfig) -> Result<Self, Box<dyn Error>> {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let path = std::env::temp_dir().join(format!("zwo-studio-{}-{stamp}", std::process::id()));
         fs::create_dir(&path)?;
         let dir = Self(path);
-        fs::write(dir.0.join("mediamtx.yml"), CONFIG)?;
+        let config = CONFIG
+            .replace(
+                "rtspAddress: :8554",
+                &format!("rtspAddress: :{}", network.rtsp_port),
+            )
+            .replace(
+                "hlsAddress: :8888",
+                &format!("hlsAddress: :{}", network.hls_port),
+            )
+            .replace(
+                "webrtcAddress: :8889",
+                &format!("webrtcAddress: :{}", network.webrtc_port),
+            )
+            .replace(
+                "webrtcLocalUDPAddress: :8189",
+                &format!("webrtcLocalUDPAddress: :{}", network.webrtc_udp_port),
+            );
+        fs::write(dir.0.join("mediamtx.yml"), config)?;
         Ok(dir)
     }
 }
@@ -72,19 +94,24 @@ impl Drop for MediaServer {
     }
 }
 
-fn check_ports() -> Result<(), Box<dyn Error>> {
-    for port in [8554, 8888, 8889] {
+fn check_ports(network: &NetworkConfig) -> Result<(), Box<dyn Error>> {
+    for port in [network.rtsp_port, network.hls_port, network.webrtc_port] {
         TcpListener::bind(("0.0.0.0", port)).map_err(|error| {
             format!("TCP port {port} unavailable: {error}. Stop the existing server first.")
         })?;
     }
-    UdpSocket::bind(("0.0.0.0", 8189)).map_err(|error| {
-        format!("UDP port 8189 unavailable: {error}. Stop the existing server first.")
+    TcpListener::bind((network.web_bind, network.web_port))
+        .map_err(|error| format!("Web port {} unavailable: {error}", network.web_port))?;
+    UdpSocket::bind(("0.0.0.0", network.webrtc_udp_port)).map_err(|error| {
+        format!(
+            "UDP port {} unavailable: {error}. Stop the existing server first.",
+            network.webrtc_udp_port
+        )
     })?;
     Ok(())
 }
 
-fn wait_ready(child: &mut Child) -> Result<bool, Box<dyn Error>> {
+fn wait_ready(child: &mut Child, network: &NetworkConfig) -> Result<bool, Box<dyn Error>> {
     let started = Instant::now();
     loop {
         if stop_requested() {
@@ -93,13 +120,16 @@ fn wait_ready(child: &mut Child) -> Result<bool, Box<dyn Error>> {
         if let Some(status) = child.try_wait()? {
             return Err(format!("MediaMTX exited during startup: {status}").into());
         }
-        if [8554, 8888, 8889].iter().all(|&port| {
-            TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-                Duration::from_millis(100),
-            )
-            .is_ok()
-        }) {
+        if [network.rtsp_port, network.hls_port, network.webrtc_port]
+            .iter()
+            .all(|&port| {
+                TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                    Duration::from_millis(100),
+                )
+                .is_ok()
+            })
+        {
             return Ok(true);
         }
         if started.elapsed() >= Duration::from_secs(10) {
@@ -109,12 +139,61 @@ fn wait_ready(child: &mut Child) -> Result<bool, Box<dyn Error>> {
     }
 }
 
-pub fn serve(sdk: &Path, options: StreamOptions<'_>) -> Result<(), Box<dyn Error>> {
+pub fn serve(
+    sdk: &Path,
+    options: StreamOptions<'_>,
+    use_saved: bool,
+) -> Result<(), Box<dyn Error>> {
+    let network_path = crate::runtime::config_path("ZWO_NETWORK_CONFIG", "network.toml");
+    let network = NetworkConfig::load(&network_path)?;
+    let credentials = network.web_credentials()?;
+    if !network.web_bind.is_loopback() {
+        eprintln!(
+            "Remote control uses HTTP Basic authentication, not TLS. Use only a trusted encrypted network; never expose these ports to the Internet."
+        );
+    }
+    let publish_url = format!("rtsp://127.0.0.1:{}/zwo", network.rtsp_port);
+    let video_path = crate::runtime::config_path("ZWO_VIDEO_CONFIG", "video.toml");
+    let saved = match VideoConfig::load(&video_path) {
+        Ok(saved) => saved,
+        Err(error) if !use_saved => {
+            eprintln!("Ignoring saved video settings: {error}");
+            None
+        }
+        Err(error) => {
+            return Err(format!(
+                "Cannot load {}: {error}; use explicit serve arguments to recover",
+                video_path.display()
+            )
+            .into());
+        }
+    };
+    let mut active = if use_saved {
+        saved
+            .clone()
+            .unwrap_or_else(|| VideoConfig::from_options(options))
+    } else {
+        VideoConfig::from_options(options)
+    };
+    active.validate()?;
+    let encoders = available_encoders()?;
+    let mut fallback_from = select_encoder(&mut active, &encoders)?;
+    if let Some(ref requested) = fallback_from {
+        eprintln!(
+            "Encoder {requested} replaced for this session by {}. Saved settings unchanged.",
+            active.encoder
+        );
+    }
+    println!(
+        "Video: {}x{}, {} FPS, {} kbit/s, {}",
+        active.width, active.height, active.fps, active.bitrate_kbps, active.encoder
+    );
     install_stop_handler()?;
-    check_ports()?;
-    let config = ConfigDir::create()?;
-    let binary = std::env::var_os("ZWO_MEDIAMTX").unwrap_or_else(|| "mediamtx".into());
+    check_ports(&network)?;
+    let config = ConfigDir::create(&network)?;
+    let binary = crate::runtime::tool_path("ZWO_MEDIAMTX", "mediamtx");
     let mut command = ProcessCommand::new(binary);
+    command.env_remove("ZWO_WEB_PASSWORD");
     command
         .arg(config.0.join("mediamtx.yml"))
         .stdin(Stdio::null())
@@ -136,20 +215,81 @@ pub fn serve(sdk: &Path, options: StreamOptions<'_>) -> Result<(), Box<dyn Error
         format!("Cannot launch MediaMTX: {error}. Install it or set ZWO_MEDIAMTX.")
     })?;
     let mut server = MediaServer(child);
-    if !wait_ready(&mut server.0)? {
+    if !wait_ready(&mut server.0, &network)? {
         return Ok(());
     }
     println!("MediaMTX listeners ready; starting camera publisher");
-    println!("RTSP   : rtsp://127.0.0.1:8554/zwo");
-    println!("WebRTC : http://127.0.0.1:8889/zwo/");
-    println!("HLS    : http://127.0.0.1:8888/zwo/");
+    println!("RTSP   : {publish_url}");
+    println!("WebRTC : http://127.0.0.1:{}/zwo/", network.webrtc_port);
+    println!("HLS    : http://127.0.0.1:{}/zwo/", network.hls_port);
     println!("Viewing is unauthenticated; use on a trusted LAN only.");
-    let mut web = WebServer::start()?;
-    println!("Control panel: http://127.0.0.1:8080/");
-    probe_inner(
-        sdk,
-        Command::Stream(options),
-        Some(&mut server.0),
-        Some(&mut web),
-    )
+    let mut web = WebServer::start(
+        video_path,
+        active.clone(),
+        saved,
+        encoders.clone(),
+        fallback_from.clone(),
+        network.clone(),
+        credentials,
+    )?;
+    println!(
+        "Control panel listening on {}:{}",
+        network.web_bind, network.web_port
+    );
+    let mut rollback: Option<(VideoConfig, Option<String>)> = None;
+    loop {
+        if stop_requested() {
+            return Ok(());
+        }
+        let current = StreamOptions {
+            url: &publish_url,
+            dimensions: (active.width, active.height),
+            fps: active.fps,
+            encoder: &active.encoder,
+            bitrate_kbps: active.bitrate_kbps,
+            ..options
+        };
+        let result = probe_inner(
+            sdk,
+            Command::Stream(current),
+            Some(&mut server.0),
+            Some(&mut web),
+        );
+        if stop_requested() {
+            return result;
+        }
+        if let Err(error) = result {
+            if web.restarting()
+                && let Some((previous, previous_fallback)) = rollback.take()
+            {
+                let message =
+                    format!("New stream failed: {error}; restoring previous video settings");
+                eprintln!("{message}");
+                active = previous;
+                fallback_from = previous_fallback;
+                web.stage_restart(active.clone(), fallback_from.clone(), Some(message));
+                continue;
+            }
+            return Err(error);
+        }
+        let Some(mut requested) = web.take_restart() else {
+            return Ok(());
+        };
+        println!("Restarting video with requested settings (no implicit save)");
+        rollback = Some((active.clone(), fallback_from.clone()));
+        match select_encoder(&mut requested, &encoders) {
+            Ok(fallback) => {
+                active = requested;
+                fallback_from = fallback;
+                web.stage_restart(active.clone(), fallback_from.clone(), None);
+            }
+            Err(error) => {
+                rollback = None;
+                let message =
+                    format!("Encoder test failed: {error}; restoring previous video settings");
+                eprintln!("{message}");
+                web.stage_restart(active.clone(), fallback_from.clone(), Some(message));
+            }
+        }
+    }
 }
