@@ -78,4 +78,4 @@ Single-file runtime delivery is contingent on the packaging/licensing gate. If a
 
 ## 6. Next implementation task
 
-Create a minimal Rust workspace, CLI (`--version`, `doctor`, `cameras`), mock camera backend and SDK adapter. Start on macOS ARM64 for development and Pi 4 for the first real ASI662MC test; Pi 5 and Windows validation follow. Do not implement streaming until basic SDK discovery and resource ownership are demonstrably correct.
+Create a minimal Rust workspace, CLI (`--version`, `doctor`, `cameras`), mock camera backend and SDK adapter. Start on macOS ARM64 for development and Pi 4 for the first real ASI662MC test; Pi 5 and Windows validation follow. Do not implement streaming until basic SDK discovery and resource ownership are demonstrably correct...
