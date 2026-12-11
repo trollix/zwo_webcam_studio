@@ -3,6 +3,17 @@ use std::error::Error;
 use std::ffi::{CStr, c_char, c_int, c_long};
 use std::path::Path;
 
+#[derive(Clone, Copy)]
+pub enum Command<'a> {
+    Info,
+    Controls,
+    Get(&'a str),
+    Set {
+        name: &'a str,
+        value: Option<c_long>,
+    },
+}
+
 // Native ZWO SDK camera information structure.
 #[repr(C)]
 struct AsiCameraInfo {
@@ -170,7 +181,11 @@ fn c_string<const N: usize>(value: &[c_char; N]) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
-fn inspect_controls(lib: &Library, camera_id: c_int) -> Result<(), Box<dyn Error>> {
+fn inspect_controls(
+    lib: &Library,
+    camera_id: c_int,
+    command: Command<'_>,
+) -> Result<(), Box<dyn Error>> {
     unsafe {
         let open: Symbol<CameraFn> = lib.get(b"ASIOpenCamera\0")?;
 
@@ -188,6 +203,9 @@ fn inspect_controls(lib: &Library, camera_id: c_int) -> Result<(), Box<dyn Error
         let get_control_value: Symbol<
             unsafe extern "C" fn(c_int, c_int, *mut c_long, *mut c_int) -> c_int,
         > = lib.get(b"ASIGetControlValue\0")?;
+
+        let set_control_value: Symbol<unsafe extern "C" fn(c_int, c_int, c_long, c_int) -> c_int> =
+            lib.get(b"ASISetControlValue\0")?;
 
         check(open(camera_id), "ASIOpenCamera")?;
 
@@ -209,10 +227,18 @@ fn inspect_controls(lib: &Library, camera_id: c_int) -> Result<(), Box<dyn Error
             return Err(format!("Invalid control count: {count}").into());
         }
 
-        println!();
-        println!("========================================");
-        println!("CAMERA CONTROLS ({count})");
-        println!("========================================");
+        let target = match command {
+            Command::Get(name) => Some(name),
+            Command::Set { name, .. } => Some(name),
+            _ => None,
+        };
+
+        if target.is_none() {
+            println!();
+            println!("========================================");
+            println!("CAMERA CONTROLS ({count})");
+            println!("========================================");
+        }
 
         for index in 0..count {
             let mut caps: AsiControlCaps = std::mem::zeroed();
@@ -225,10 +251,18 @@ fn inspect_controls(lib: &Library, camera_id: c_int) -> Result<(), Box<dyn Error
             let name = c_string(&caps.name);
             let description = c_string(&caps.description);
 
-            let mut value: c_long = 0;
+            // Match control names without case sensitivity.
+            if let Some(target_name) = target
+                && !name.eq_ignore_ascii_case(target_name)
+            {
+                continue;
+            }
+
+            let mut current: c_long = 0;
             let mut is_auto: c_int = 0;
 
-            let result = get_control_value(camera_id, caps.control_type, &mut value, &mut is_auto);
+            let result =
+                get_control_value(camera_id, caps.control_type, &mut current, &mut is_auto);
 
             println!();
             println!("[{index}] {name}");
@@ -241,12 +275,89 @@ fn inspect_controls(lib: &Library, camera_id: c_int) -> Result<(), Box<dyn Error
             println!("  Auto supported : {}", yes_no(caps.is_auto_supported));
 
             if result == 0 {
-                println!("  Current value  : {value}");
+                println!("  Current value  : {current}");
                 println!("  Auto enabled   : {}", yes_no(is_auto));
             } else {
                 println!("  Current value  : Unavailable (error {result})");
                 println!("  Auto enabled   : Unknown");
             }
+
+            match command {
+                Command::Get(_) => {
+                    check(result, "ASIGetControlValue")?;
+                    return Ok(());
+                }
+
+                Command::Set { value, .. } => {
+                    check(result, "ASIGetControlValue")?;
+
+                    // Reject read-only controls.
+                    if caps.is_writable == 0 {
+                        return Err(format!("{name} is read-only").into());
+                    }
+
+                    let (requested, auto_mode) = match value {
+                        Some(v) => (v, 0),
+
+                        None => {
+                            if caps.is_auto_supported == 0 {
+                                return Err(format!("{name} does not support auto mode").into());
+                            }
+
+                            (current, 1)
+                        }
+                    };
+
+                    // Reject out-of-range values.
+                    if requested < caps.min_value || requested > caps.max_value {
+                        return Err(format!(
+                            "{name}: value {requested} outside range {}..={}",
+                            caps.min_value, caps.max_value
+                        )
+                        .into());
+                    }
+
+                    check(
+                        set_control_value(camera_id, caps.control_type, requested, auto_mode),
+                        "ASISetControlValue",
+                    )?;
+
+                    // Read back the actual camera state.
+                    let mut actual: c_long = 0;
+                    let mut actual_auto: c_int = 0;
+
+                    check(
+                        get_control_value(
+                            camera_id,
+                            caps.control_type,
+                            &mut actual,
+                            &mut actual_auto,
+                        ),
+                        "ASIGetControlValue",
+                    )?;
+
+                    println!();
+                    println!("CONTROL UPDATE");
+                    println!("  Previous value : {current}");
+                    println!("  Requested value: {requested}");
+                    println!("  Actual value   : {actual}");
+                    println!("  Auto enabled   : {}", yes_no(actual_auto));
+
+                    if actual_auto != auto_mode || (auto_mode == 0 && actual != requested) {
+                        return Err("Control readback mismatch".into());
+                    }
+
+                    println!("Control updated successfully");
+
+                    return Ok(());
+                }
+
+                _ => {}
+            }
+        }
+
+        if let Some(name) = target {
+            return Err(format!("Unknown control: {name}").into());
         }
 
         println!("========================================");
@@ -255,7 +366,7 @@ fn inspect_controls(lib: &Library, camera_id: c_int) -> Result<(), Box<dyn Error
     Ok(())
 }
 
-pub fn probe(path: &Path) -> Result<(), Box<dyn Error>> {
+pub fn probe(path: &Path, command: Command<'_>) -> Result<(), Box<dyn Error>> {
     unsafe {
         let lib = Library::new(path)?;
 
@@ -283,6 +394,13 @@ pub fn probe(path: &Path) -> Result<(), Box<dyn Error>> {
 
         println!("Connected cameras: {count}");
 
+        if matches!(command, Command::Get(_) | Command::Set { .. }) && count != 1 {
+            return Err(format!(
+                "This command requires exactly one connected camera, found {count}"
+            )
+            .into());
+        }
+
         for index in 0..count {
             let mut info: AsiCameraInfo = std::mem::zeroed();
 
@@ -296,7 +414,9 @@ pub fn probe(path: &Path) -> Result<(), Box<dyn Error>> {
             }
 
             print_camera(index, &info);
-            inspect_controls(&lib, info.camera_id)?;
+            if !matches!(command, Command::Info) {
+                inspect_controls(&lib, info.camera_id, command)?;
+            }
         }
     }
 
