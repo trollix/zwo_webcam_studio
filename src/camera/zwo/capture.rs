@@ -24,10 +24,7 @@ struct VideoCapture<'lib> {
 impl VideoCapture<'_> {
     fn stop(&mut self) -> Result<(), Box<dyn Error>> {
         if self.active {
-            check(
-                unsafe { (self.stop)(self.camera_id) },
-                "ASIStopVideoCapture",
-            )?;
+            check(unsafe { (self.stop)(self.camera_id) }, "ASIStopVideoCapture")?;
             self.active = false;
             println!("Video capture stopped");
         }
@@ -69,10 +66,7 @@ fn dimensions(
     let max_height = c_int::try_from(info.max_height)?;
     let (width, height) = requested.unwrap_or((max_width / 8 * 8, max_height / 2 * 2));
     if width <= 0 || height <= 0 || width > max_width || height > max_height {
-        return Err(format!(
-            "Invalid ROI {width}x{height}; sensor maximum {max_width}x{max_height}"
-        )
-        .into());
+        return Err(format!("Invalid ROI {width}x{height}; sensor maximum {max_width}x{max_height}").into());
     }
     if width % 8 != 0 || height % 2 != 0 {
         return Err("ROI width must be a multiple of 8 and height a multiple of 2".into());
@@ -98,27 +92,13 @@ fn set_exposure(lib: &Library, id: c_int, exposure: c_long) -> Result<c_long, Bo
             if caps.control_type != EXPOSURE {
                 continue;
             }
-            if caps.is_writable == 0
-                || exposure <= 0
-                || exposure < caps.min_value
-                || exposure > caps.max_value
-            {
-                return Err(format!(
-                    "Exposure {exposure} us is not writable or outside {}..={} us",
-                    caps.min_value, caps.max_value
-                )
-                .into());
+            if caps.is_writable == 0 || exposure <= 0 || exposure < caps.min_value || exposure > caps.max_value {
+                return Err(format!("Exposure {exposure} us is not writable or outside {}..={} us", caps.min_value, caps.max_value).into());
             }
-            check(
-                set_fn(id, EXPOSURE, exposure, 0),
-                "ASISetControlValue (Exposure)",
-            )?;
+            check(set_fn(id, EXPOSURE, exposure, 0), "ASISetControlValue (Exposure)")?;
             let mut actual = 0;
             let mut auto = 0;
-            check(
-                get_fn(id, EXPOSURE, &mut actual, &mut auto),
-                "ASIGetControlValue (Exposure)",
-            )?;
+            check(get_fn(id, EXPOSURE, &mut actual, &mut auto), "ASIGetControlValue (Exposure)")?;
             if auto != 0 || actual <= 0 {
                 return Err("Exposure readback is not a valid manual exposure".into());
             }
@@ -131,12 +111,7 @@ fn set_exposure(lib: &Library, id: c_int, exposure: c_long) -> Result<c_long, Bo
     }
 }
 
-fn encode_png(
-    width: u32,
-    height: u32,
-    format: c_int,
-    pixels: &mut [u8],
-) -> Result<Vec<u8>, Box<dyn Error>> {
+fn encode_png(width: u32, height: u32, format: c_int, pixels: &mut [u8]) -> Result<Vec<u8>, Box<dyn Error>> {
     let color = match format {
         RGB24 => {
             // The ZWO SDK returns BGR byte order for RGB24 frames.
@@ -172,12 +147,7 @@ impl FrameReader<'_> {
     pub(super) fn read(&mut self) -> c_int {
         // The vector is allocated once and is not resized while capturing.
         unsafe {
-            (self.get_frame)(
-                self.id,
-                self.pixels.as_mut_ptr(),
-                self.sdk_len,
-                self.timeout,
-            )
+            (self.get_frame)(self.id, self.pixels.as_mut_ptr(), self.sdk_len, self.timeout)
         }
     }
 }
@@ -200,20 +170,17 @@ pub(super) fn with_video<T>(
         let stop: Symbol<CameraFn> = lib.get(b"ASIStopVideoCapture\0")?;
         let set_roi: Symbol<unsafe extern "C" fn(c_int, c_int, c_int, c_int, c_int) -> c_int> =
             lib.get(b"ASISetROIFormat\0")?;
-        let get_roi: Symbol<
-            unsafe extern "C" fn(c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_int) -> c_int,
-        > = lib.get(b"ASIGetROIFormat\0")?;
-        let get_frame: Symbol<GetFrameFn> = lib.get(b"ASIGetVideoData\0")?;
+        let get_roi: Symbol<unsafe extern "C" fn(c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_int) -> c_int> =
+            lib.get(b"ASIGetROIFormat\0")?;
+        let get_frame: Symbol<GetFrameFn> =
+            lib.get(b"ASIGetVideoData\0")?;
 
         check(open(id), "ASIOpenCamera")?;
         let _camera = OpenCamera { id, close };
         check(init(id), "ASIInitCamera")?;
         check(set_roi(id, width, height, BIN, format), "ASISetROIFormat")?;
         let (mut w, mut h, mut bin, mut img) = (0, 0, 0, -1);
-        check(
-            get_roi(id, &mut w, &mut h, &mut bin, &mut img),
-            "ASIGetROIFormat",
-        )?;
+        check(get_roi(id, &mut w, &mut h, &mut bin, &mut img), "ASIGetROIFormat")?;
         if (w, h, bin, img) != (width, height, BIN, format) {
             return Err(format!("ROI readback mismatch: {w}x{h}, bin {bin}, format {img}").into());
         }
@@ -232,18 +199,8 @@ pub(super) fn with_video<T>(
         println!("Capture: {w} x {h}, bin {bin}, {}", image_format_name(img));
         println!("Exposure: {exposure} us; timeout: {timeout} ms; buffer: {len} bytes");
         check(start(id), "ASIStartVideoCapture")?;
-        let mut video = VideoCapture {
-            camera_id: id,
-            stop,
-            active: true,
-        };
-        let mut reader = FrameReader {
-            id,
-            get_frame,
-            pixels,
-            sdk_len,
-            timeout,
-        };
+        let mut video = VideoCapture { camera_id: id, stop, active: true };
+        let mut reader = FrameReader { id, get_frame, pixels, sdk_len, timeout };
         let result = acquire(&mut reader);
         let stop_result = video.stop();
         // Preserve the acquisition error if both operations fail.
@@ -260,11 +217,7 @@ pub(super) fn capture_png(
     requested: Option<(c_int, c_int)>,
     exposure_us: c_long,
 ) -> Result<(), Box<dyn Error>> {
-    if !output
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("png"))
-    {
+    if !output.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("png")) {
         return Err("Output filename must end in .png".into());
     }
     if output.try_exists()? {
@@ -276,16 +229,8 @@ pub(super) fn capture_png(
         check(reader.read(), "ASIGetVideoData")?;
         Ok(started.elapsed())
     })?;
-    println!(
-        "Frame received in {:.2} ms",
-        elapsed.as_secs_f64() * 1_000.0
-    );
-    let encoded = encode_png(
-        u32::try_from(width)?,
-        u32::try_from(height)?,
-        format,
-        &mut pixels,
-    )?;
+    println!("Frame received in {:.2} ms", elapsed.as_secs_f64() * 1_000.0);
+    let encoded = encode_png(u32::try_from(width)?, u32::try_from(height)?, format, &mut pixels)?;
     let mut file = File::create_new(output)?;
     file.write_all(&encoded)?;
     file.flush()?;
@@ -325,17 +270,9 @@ pub(super) fn benchmark(
         }
 
         let elapsed = started.elapsed().as_secs_f64();
-        let fps = if elapsed > 0.0 {
-            frames as f64 / elapsed
-        } else {
-            0.0
-        };
+        let fps = if elapsed > 0.0 { frames as f64 / elapsed } else { 0.0 };
         let total_bytes = u128::from(frames) * reader.pixels.len() as u128;
-        let mb_per_second = if elapsed > 0.0 {
-            total_bytes as f64 / 1_000_000.0 / elapsed
-        } else {
-            0.0
-        };
+        let mb_per_second = if elapsed > 0.0 { total_bytes as f64 / 1_000_000.0 / elapsed } else { 0.0 };
         println!();
         println!("========================================");
         println!("BENCHMARK RESULTS");
@@ -345,16 +282,10 @@ pub(super) fn benchmark(
         println!("Frames received    : {frames}");
         println!("Frame rate         : {fps:.2} FPS");
         println!("Bytes per frame    : {}", reader.pixels.len());
-        println!(
-            "Payload received   : {:.2} MB",
-            total_bytes as f64 / 1_000_000.0
-        );
+        println!("Payload received   : {:.2} MB", total_bytes as f64 / 1_000_000.0);
         println!("Payload throughput : {mb_per_second:.2} MB/s");
         if frames > 0 {
-            println!(
-                "Mean frame wait    : {:.2} ms",
-                read_time.as_secs_f64() * 1_000.0 / frames as f64
-            );
+            println!("Mean frame wait    : {:.2} ms", read_time.as_secs_f64() * 1_000.0 / frames as f64);
         } else {
             println!("Mean frame wait    : N/A");
         }
