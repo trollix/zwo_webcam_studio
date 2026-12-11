@@ -805,6 +805,7 @@ dependencies = [
  "libloading",
  "png",
  "serde",
+ "serde_json",
  "subtle",
  "tempfile",
  "tokio",

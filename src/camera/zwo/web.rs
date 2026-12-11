@@ -270,6 +270,27 @@ async fn index(State(state): State<HttpState>) -> Html<String> {
     )
 }
 
+async fn stylesheet() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("web/style.css"),
+    )
+}
+
+async fn javascript() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("web/app.js"),
+    )
+}
+
+async fn locales() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        include_str!(concat!(env!("OUT_DIR"), "/locales.json")),
+    )
+}
+
 fn credentials_match(header: &str, expected: &[u8]) -> bool {
     let Some((scheme, encoded)) = header.split_once(' ') else {
         return false;
@@ -378,6 +399,9 @@ impl WebServer {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let router = Router::new()
             .route("/", get(index))
+            .route("/assets/style.css", get(stylesheet))
+            .route("/assets/app.js", get(javascript))
+            .route("/assets/locales.json", get(locales))
             .route("/api/controls", get(list))
             .route("/api/control", post(update))
             .route("/api/settings/save", post(save))
