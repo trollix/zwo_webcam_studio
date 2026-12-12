@@ -146,7 +146,16 @@ pub fn serve(
 ) -> Result<(), Box<dyn Error>> {
     let network_path = crate::runtime::config_path("ZWO_NETWORK_CONFIG", "network.toml");
     let network = NetworkConfig::load(&network_path)?;
-    let credentials = network.web_credentials()?;
+    let bootstrap = match std::env::var("ZWO_WEB_PASSWORD") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let credentials = crate::auth::AuthStore::load(
+        crate::auth::path(),
+        network.web_bind.is_loopback(),
+        bootstrap,
+    )?;
     if !network.web_bind.is_loopback() {
         eprintln!(
             "Remote control uses HTTP Basic authentication, not TLS. Use only a trusted encrypted network; never expose these ports to the Internet."

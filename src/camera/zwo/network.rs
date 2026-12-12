@@ -53,20 +53,6 @@ impl NetworkConfig {
         }
         Ok(())
     }
-
-    pub(super) fn web_credentials(&self) -> Result<Option<Vec<u8>>, Box<dyn Error>> {
-        match std::env::var("ZWO_WEB_PASSWORD") {
-            Ok(password) => {
-                if password.len() < 8 || !password.bytes().all(|b| b.is_ascii_graphic()) {
-                    return Err("ZWO_WEB_PASSWORD must contain at least 8 printable non-space ASCII characters".into());
-                }
-                Ok(Some(format!("admin:{password}").into_bytes()))
-            }
-            Err(std::env::VarError::NotPresent) if self.web_bind.is_loopback() => Ok(None),
-            Err(std::env::VarError::NotPresent) => Err("Remote control requires ZWO_WEB_PASSWORD (at least 8 characters); use a trusted encrypted network".into()),
-            Err(error) => Err(error.into()),
-        }
-    }
 }
 
 #[cfg(test)]

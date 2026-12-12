@@ -5,6 +5,10 @@ use super::{
     AsiControlCaps, c_string, check,
     profile::{Profile, Setting},
 };
+use crate::auth::AuthStore;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::path::PathBuf;
+type AuthState = Option<Arc<tokio::sync::Mutex<AuthStore>>>;
 use axum::{
     Json, Router,
     extract::State,
@@ -18,10 +22,8 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use libloading::{Library, Symbol};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::{
     error::Error,
@@ -30,7 +32,6 @@ use std::{
     thread,
     time::Duration,
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, oneshot};
 
 const LIVE_EXPOSURE_LIMIT_US: i64 = 1_000_000;
@@ -74,6 +75,7 @@ struct HttpState {
     sender: Sender,
     video: Arc<Mutex<VideoState>>,
     network: NetworkConfig,
+    auth: AuthState,
 }
 struct VideoState {
     path: PathBuf,
@@ -264,6 +266,14 @@ async fn save(
 async fn index(State(state): State<HttpState>) -> Html<String> {
     Html(
         include_str!("web/index.html")
+            .replace(
+                "__AUTH_ENABLED__",
+                if state.auth.is_some() {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
             .replace("__RTSP_PORT__", &state.network.rtsp_port.to_string())
             .replace("__HLS_PORT__", &state.network.hls_port.to_string())
             .replace("__WEBRTC_PORT__", &state.network.webrtc_port.to_string()),
@@ -291,36 +301,46 @@ async fn locales() -> impl IntoResponse {
     )
 }
 
-fn credentials_match(header: &str, expected: &[u8]) -> bool {
-    let Some((scheme, encoded)) = header.split_once(' ') else {
-        return false;
-    };
-    if !scheme.eq_ignore_ascii_case("Basic") {
-        return false;
+fn basic_password(header: &str) -> Option<Vec<u8>> {
+    let (scheme, encoded) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("Basic") || encoded.len() > 200 {
+        return None;
     }
-    STANDARD
-        .decode(encoded)
-        .is_ok_and(|bytes| bool::from(bytes.as_slice().ct_eq(expected)))
+    let decoded = STANDARD.decode(encoded).ok()?;
+    Some(decoded.strip_prefix(b"admin:")?.to_vec())
 }
-
-async fn authorize(
-    State(expected): State<Option<Arc<Vec<u8>>>>,
-    request: HttpRequest,
-    next: Next,
-) -> Response {
-    if let Some(expected) = expected {
-        let authorized = request
+async fn authorize(State(auth): State<AuthState>, request: HttpRequest, next: Next) -> Response {
+    if let Some(auth) = auth {
+        let password = request
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| credentials_match(value, expected.as_slice()));
+            .and_then(basic_password);
+        let authorized = if let Some(password) = password {
+            let store = auth.lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let valid = store.verify(&password);
+                // Serialize failed attempts and slow online guessing without blocking video acquisition.
+                if !valid {
+                    thread::sleep(Duration::from_secs(1));
+                }
+                valid
+            })
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        };
         if !authorized {
             return (
                 StatusCode::UNAUTHORIZED,
-                [(
-                    header::WWW_AUTHENTICATE,
-                    "Basic realm=\"ZWO Camera Studio\"",
-                )],
+                [
+                    (
+                        header::WWW_AUTHENTICATE,
+                        "Basic realm=\"ZWO Camera Studio\"",
+                    ),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
                 "Authentication required",
             )
                 .into_response();
@@ -334,22 +354,116 @@ async fn authorize(
     response
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasswordChange {
+    current: String,
+    new: String,
+    confirmation: String,
+}
+async fn change_password(
+    State(state): State<HttpState>,
+    headers: axum::http::HeaderMap,
+    Json(change): Json<PasswordChange>,
+) -> Result<Json<()>, ApiError> {
+    // Custom header + JSON requires a preflight from other origins; no CORS is enabled.
+    if headers
+        .get("x-zwo-password-change")
+        .and_then(|h| h.to_str().ok())
+        != Some("1")
+    {
+        return Err(api_error(StatusCode::FORBIDDEN, "securityForbidden"));
+    }
+    let auth = state
+        .auth
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "securityDisabled"))?;
+    let mut store = auth.lock_owned().await;
+    let result = tokio::task::spawn_blocking(move || {
+        store.change(
+            change.current.as_bytes(),
+            change.new.as_bytes(),
+            change.confirmation.as_bytes(),
+        )
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "securitySaveFailed"))?;
+    result.map_err(|key| {
+        api_error(
+            if key == "securitySaveFailed" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            key,
+        )
+    })?;
+    Ok(Json(()))
+}
+
 #[cfg(test)]
 mod auth_tests {
     use super::*;
     #[test]
-    fn rejects_missing_or_incorrect_credentials() {
-        let expected = b"admin:test-password-1234";
-        assert!(credentials_match(
-            &format!("Basic {}", STANDARD.encode(expected)),
-            expected
-        ));
-        assert!(!credentials_match("Basic invalid!", expected));
-        assert!(!credentials_match(
-            &format!("Basic {}", STANDARD.encode(b"admin:wrong")),
-            expected
-        ));
-        assert!(!credentials_match("Bearer token", expected));
+    fn parses_only_admin_basic_credentials() {
+        assert_eq!(
+            basic_password(&format!(
+                "Basic {}",
+                STANDARD.encode(b"admin:test-password")
+            )),
+            Some(b"test-password".to_vec())
+        );
+        assert!(basic_password("Basic invalid!").is_none());
+        assert!(
+            basic_password(&format!("Basic {}", STANDARD.encode(b"user:test-password"))).is_none()
+        );
+        assert!(basic_password("Bearer token").is_none());
+    }
+
+    #[test]
+    fn password_change_http_without_camera() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("auth.phc");
+            let auth = Some(Arc::new(tokio::sync::Mutex::new(AuthStore::load(path.clone(), false, Some("old-password".into())).unwrap().unwrap())));
+            let (sender, _receiver) = mpsc::channel(1);
+            let video = Arc::new(Mutex::new(VideoState {
+                path: dir.path().join("video.toml"), active: VideoConfig { width:1920, height:1080, fps:5, bitrate_kbps:4000, encoder:"libx264".into() },
+                saved:None, max_width:None, max_height:None, frames:0, measured_fps:None, encoders:vec![], fallback_from:None, restart_pending:None, restarting:false, restart_error:None, generation:0,
+            }));
+            let router = Router::new().route("/", get(|| async { "OK" }))
+                .route("/api/security/password", post(change_password))
+                .layer(middleware::from_fn_with_state(auth.clone(), authorize))
+                .with_state(HttpState { sender, video, network:NetworkConfig::default(), auth });
+            let make_request = |method: &str, url: &str, password: Option<&str>, body: &'static str, custom: bool| {
+                let mut builder = Request::builder().method(method).uri(url).header(header::CONTENT_TYPE, "application/json");
+                if let Some(password) = password { builder = builder.header(header::AUTHORIZATION, format!("Basic {}", STANDARD.encode(format!("admin:{password}")))); }
+                if custom { builder = builder.header("x-zwo-password-change", "1"); }
+                builder.body(Body::from(body)).unwrap()
+            };
+            let good = r#"{"current":"old-password","new":"new-password","confirmation":"new-password"}"#;
+            let wrong = r#"{"current":"wrong-password","new":"new-password","confirmation":"new-password"}"#;
+            for (method, url, password, body, custom, expected) in [
+                ("GET", "/", None, "", false, StatusCode::UNAUTHORIZED),
+                ("GET", "/", Some("old-password"), "", false, StatusCode::OK),
+                ("POST", "/api/security/password", Some("old-password"), good, false, StatusCode::FORBIDDEN),
+                ("POST", "/api/security/password", Some("old-password"), wrong, true, StatusCode::BAD_REQUEST),
+                ("POST", "/api/security/password", Some("old-password"), good, true, StatusCode::OK),
+                ("GET", "/", Some("old-password"), "", false, StatusCode::UNAUTHORIZED),
+                ("GET", "/", Some("new-password"), "", false, StatusCode::OK),
+            ] {
+                let response = router.clone().oneshot(make_request(method, url, password, body, custom)).await.unwrap();
+                assert_eq!(response.status(), expected, "{method} {url}");
+            }
+            let restored = AuthStore::load(path, false, Some("old-password".into())).unwrap().unwrap();
+            assert!(restored.verify(b"new-password"));
+            assert!(!restored.verify(b"old-password"));
+        });
     }
 }
 
@@ -370,7 +484,7 @@ impl WebServer {
         encoders: Vec<String>,
         fallback_from: Option<String>,
         network: NetworkConfig,
-        credentials: Option<Vec<u8>>,
+        credentials: Option<AuthStore>,
     ) -> Result<Self, Box<dyn Error>> {
         let video = Arc::new(Mutex::new(VideoState {
             path: video_path,
@@ -397,6 +511,7 @@ impl WebServer {
             .build()?;
         let (sender, receiver) = mpsc::channel(16);
         let (shutdown, shutdown_rx) = oneshot::channel();
+        let auth = credentials.map(|store| Arc::new(tokio::sync::Mutex::new(store)));
         let router = Router::new()
             .route("/", get(index))
             .route("/assets/style.css", get(stylesheet))
@@ -407,14 +522,16 @@ impl WebServer {
             .route("/api/settings/save", post(save))
             .route("/api/video", get(video_state).post(save_video))
             .route("/api/video/restart", post(restart_video))
-            .layer(middleware::from_fn_with_state(
-                credentials.map(Arc::new),
-                authorize,
-            ))
+            .route(
+                "/api/security/password",
+                post(change_password).layer(axum::extract::DefaultBodyLimit::max(4096)),
+            )
+            .layer(middleware::from_fn_with_state(auth.clone(), authorize))
             .with_state(HttpState {
                 sender,
                 video: Arc::clone(&video),
                 network,
+                auth,
             });
         let worker = thread::Builder::new()
             .name("zwo-web".into())

@@ -1,3 +1,4 @@
+mod auth;
 mod camera;
 mod runtime;
 
@@ -19,6 +20,7 @@ Usage:
   zwo-camera-studio record <file.mp4> <width> <height> <fps> <seconds> [encoder [exposure-us]]
   zwo-camera-studio stream <rtsp-url> <width> <height> <fps> [encoder [exposure-us]]
   zwo-camera-studio serve [width height fps [encoder [exposure-us]]]
+  zwo-camera-studio reset-password (stop the service first)
   zwo-camera-studio --help
 
 Capture defaults: full aligned sensor size, bin 1, manual exposure 20000 us.
@@ -33,7 +35,8 @@ Portable layout: runtime/ beside the executable; TOML files beside the executabl
 SDK override: ZWO_SDK.
 Serve includes a control panel at http://127.0.0.1:8080/ by default.
 Network settings: network.toml (or ZWO_NETWORK_CONFIG).
-Non-loopback web bind requires ZWO_WEB_PASSWORD; HTTP only, trusted encrypted network.
+Non-loopback web bind requires initialized credentials; ZWO_WEB_PASSWORD is first-start only.
+Password hash: auth.phc beside video.toml (or ZWO_AUTH_CONFIG). HTTP only, trusted network.
 Saved camera controls are restored from config.toml (or ZWO_CONFIG).
 Serve loads video.toml (or ZWO_VIDEO_CONFIG) when no video arguments are supplied.
 Explicit serve arguments override saved video settings; camera profile still applies.
@@ -44,6 +47,9 @@ Running without arguments lists camera properties and controls.
 fn run() -> Result<(), Box<dyn Error>> {
     println!("ZWO Camera Studio v{}", env!("CARGO_PKG_VERSION"));
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "reset-password" {
+        return auth::reset_password();
+    }
     let sdk = runtime::sdk_path();
 
     if args.first().is_some_and(|arg| arg == "serve") {

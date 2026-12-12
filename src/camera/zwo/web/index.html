@@ -5,7 +5,7 @@
 <title>ZWO Camera Studio</title>
 <link rel="stylesheet" href="/assets/style.css">
 </head>
-<body data-rtsp-port="__RTSP_PORT__" data-hls-port="__HLS_PORT__" data-webrtc-port="__WEBRTC_PORT__">
+<body data-auth-enabled="__AUTH_ENABLED__" data-rtsp-port="__RTSP_PORT__" data-hls-port="__HLS_PORT__" data-webrtc-port="__WEBRTC_PORT__">
 <header><div><h1><span class="brand">ZWO</span> Camera Studio</h1><div class="muted" data-t="subtitle"></div></div><div class="header-actions"><div id="connection" role="status" class="muted"></div><select id="language" aria-label="Language" disabled></select></div></header>
 <main>
 <section class="panel"><div class="toolbar"><h2 data-t="preview"></h2><select id="protocol" aria-label="Preview protocol"><option value="webrtc">WebRTC</option><option value="hls">HLS</option></select></div><div class="screen"><iframe id="preview" title="Live camera video" allow="autoplay; fullscreen" allowfullscreen></iframe></div><div class="links"><a id="external" target="_blank" rel="noopener" data-t="external"></a><a id="rtsp">RTSP</a></div><p class="notice" data-t="network"></p>
@@ -17,6 +17,13 @@
 <label class="wide"><span data-t="encoder"></span><select id="video-encoder" required></select></label>
 </div><button id="video-save" type="submit" data-t="saveVideo" disabled></button> <button id="video-restart" type="button" data-t="restartVideo" disabled></button></form><p id="encoder-warning" class="notice" role="status"></p><p id="video-status" class="status" role="status"></p><p class="notice" data-t="videoHint"></p></div></section>
 <section class="panel"><div class="toolbar"><h2 data-t="controls"></h2><div><button id="refresh" data-t="refresh"></button> <button id="save" data-t="save"></button></div></div><p id="status" class="status" role="status"></p><div id="primary"></div><details><summary data-t="other"></summary><div id="other"></div></details><p class="notice" data-t="limits"></p></section>
+<section class="panel security-panel"><h2 data-t="securityTitle"></h2><p class="muted" data-t="securityHint"></p><p id="security-disabled" data-t="securityDisabled" hidden></p><form id="security-form" hidden>
+<div class="security-grid">
+<label><span data-t="securityUsername"></span><input type="text" value="admin" autocomplete="username" readonly></label>
+<label><span data-t="securityCurrent"></span><input id="security-current" type="password" autocomplete="current-password" required minlength="8" maxlength="128"></label>
+<label><span data-t="securityNew"></span><input id="security-new" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+<label><span data-t="securityConfirm"></span><input id="security-confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+</div><button id="security-submit" type="submit" data-t="securityChange"></button></form><p id="security-status" class="status" role="status"></p><button id="security-reconnect" type="button" data-t="securityReconnect" hidden></button><p class="notice" data-t="securityHttp"></p></section>
 </main>
 <script src="/assets/app.js" defer></script>
 </body></html>

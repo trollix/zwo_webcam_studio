@@ -3,3 +3,5 @@
 .header-actions{display:flex;align-items:center;gap:12px}
 .exposure-preset{width:100%;margin-top:5px}
 
+
+.security-panel{grid-column:1/-1}.security-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}.security-grid label{display:grid;gap:4px;color:var(--muted);font-size:13px}.security-grid input{width:100%;min-width:0}.security-panel .status{margin-top:12px}.security-panel [hidden]{display:none!important}.security-panel #security-reconnect{margin-top:10px}@media(max-width:600px){.security-grid{grid-template-columns:1fr}}

@@ -10,3 +10,5 @@
 /vendor/zwo//video.toml
 /network.toml
 /dist/
+
+/auth.phc
