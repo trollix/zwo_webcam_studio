@@ -69,6 +69,7 @@
   "securityForbidden": "Requête refusée.",
   "securityHint": "Modifie le mot de passe administrateur. Le flux vidéo continue de fonctionner.",
   "securityHttp": "HTTP Basic ne chiffre pas les identifiants. Utilise un réseau de confiance ou un proxy inverse HTTPS. Les flux vidéo ne sont pas protégés par ce mot de passe.",
+  "securityHttps": "HTTPS chiffre les identifiants et le transport vidéo dans le navigateur. Les flux vidéo ne sont pas protégés par ce mot de passe. RTSP reste non chiffré.",
   "securityInvalidPassword": "Saisis entre 8 et 128 caractères ASCII imprimables, sans espace.",
   "securityMismatch": "Les nouveaux mots de passe ne correspondent pas.",
   "securityNew": "Nouveau mot de passe",

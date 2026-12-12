@@ -69,6 +69,7 @@
   "securityForbidden": "Anfrage abgelehnt.",
   "securityHint": "Ändere das Administratorkennwort. Der Videostream läuft weiter.",
   "securityHttp": "HTTP Basic verschlüsselt keine Zugangsdaten. Verwende ein vertrauenswürdiges Netzwerk oder einen HTTPS-Reverse-Proxy. Videostreams sind nicht durch dieses Kennwort geschützt.",
+  "securityHttps": "HTTPS verschlüsselt Zugangsdaten und Videotransport im Browser. Videostreams sind nicht durch dieses Kennwort geschützt. RTSP bleibt unverschlüsselt.",
   "securityInvalidPassword": "8–128 druckbare ASCII-Zeichen ohne Leerzeichen eingeben.",
   "securityMismatch": "Die neuen Kennwörter stimmen nicht überein.",
   "securityNew": "Neues Kennwort",

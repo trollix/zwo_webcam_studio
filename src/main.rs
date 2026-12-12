@@ -36,7 +36,7 @@ SDK override: ZWO_SDK.
 Serve includes a control panel at http://127.0.0.1:8080/ by default.
 Network settings: network.toml (or ZWO_NETWORK_CONFIG).
 Non-loopback web bind requires initialized credentials; ZWO_WEB_PASSWORD is first-start only.
-Password hash: auth.phc beside video.toml (or ZWO_AUTH_CONFIG). HTTP only, trusted network.
+Password hash: auth.phc beside video.toml (or ZWO_AUTH_CONFIG). TLS optional; configure tls_cert and tls_key. Trusted LAN only.
 Saved camera controls are restored from config.toml (or ZWO_CONFIG).
 Serve loads video.toml (or ZWO_VIDEO_CONFIG) when no video arguments are supplied.
 Explicit serve arguments override saved video settings; camera profile still applies.

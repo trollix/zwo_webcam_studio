@@ -69,6 +69,7 @@
   "securityForbidden": "Request rejected.",
   "securityHint": "Change the administrator password. The video stream will keep running.",
   "securityHttp": "HTTP Basic is not encrypted. Use a trusted network or an HTTPS reverse proxy. Video streams are not protected by this password.",
+  "securityHttps": "HTTPS protects web credentials and browser video transport. Video streams are not protected by this password. RTSP is unencrypted.",
   "securityInvalidPassword": "Enter 8–128 printable ASCII characters without spaces.",
   "securityMismatch": "The new passwords do not match.",
   "securityNew": "New password",

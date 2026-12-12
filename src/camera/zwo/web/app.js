@@ -22,7 +22,7 @@ async function loadLocales(){
 const primary=new Set(['Gain','Exposure','WB_R','WB_B','Temperature','AutoExpMaxGain','AutoExpMaxExpMS','AutoExpTargetBrightness']);
 const rows=new Map();let busy=false, connection='connecting', message={key:'reading',extra:'',error:false,raw:false}, lastData=[];
 const presets=[['50 Hz · 10 ms',10000],['50 Hz · 20 ms',20000],['50 Hz · 40 ms',40000],['50 Hz · 50 ms',50000],['60 Hz · 8.33 ms',8333],['60 Hz · 16.67 ms',16667],['60 Hz · 25 ms',25000],['60 Hz · 33.33 ms',33333]];
-function preview(){const p=$('protocol').value;const url='http://'+location.hostname+':'+(p==='hls'?document.body.dataset.hlsPort:document.body.dataset.webrtcPort)+'/zwo/';$('rtsp').href='rtsp://'+location.hostname+':'+document.body.dataset.rtspPort+'/zwo';$('preview').src=url;$('external').href=url;}
+function preview(){const p=$('protocol').value;const url=document.body.dataset.mediaScheme+'://'+location.hostname+':'+(p==='hls'?document.body.dataset.hlsPort:document.body.dataset.webrtcPort)+'/zwo/';$('rtsp').href='rtsp://'+location.hostname+':'+document.body.dataset.rtspPort+'/zwo';$('preview').src=url;$('external').href=url;}
 $('protocol').onchange=preview;
 function showStatus(){ $('status').textContent=(message.raw?message.key:t(message.key))+(message.extra?' '+message.extra:'');$('status').classList.toggle('error',message.error); }
 function status(key,error=false,extra='',raw=false){message={key,error,extra,raw};showStatus();}

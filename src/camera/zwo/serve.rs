@@ -55,7 +55,7 @@ impl ConfigDir {
         let path = std::env::temp_dir().join(format!("zwo-studio-{}-{stamp}", std::process::id()));
         fs::create_dir(&path)?;
         let dir = Self(path);
-        let config = CONFIG
+        let mut config = CONFIG
             .replace(
                 "rtspAddress: :8554",
                 &format!("rtspAddress: :{}", network.rtsp_port),
@@ -72,6 +72,18 @@ impl ConfigDir {
                 "webrtcLocalUDPAddress: :8189",
                 &format!("webrtcLocalUDPAddress: :{}", network.webrtc_udp_port),
             );
+        if let (Some(cert), Some(key)) = (&network.tls_cert, &network.tls_key) {
+            // Single-quoted YAML scalars: doubled apostrophes, literal backslashes.
+            let cert = cert
+                .to_str()
+                .ok_or("Invalid TLS certificate path")?
+                .replace('\'', "''");
+            let key = key
+                .to_str()
+                .ok_or("Invalid TLS key path")?
+                .replace('\'', "''");
+            config.push_str(&format!("\nhlsEncryption: true\nhlsServerCert: '{cert}'\nhlsServerKey: '{key}'\nwebrtcEncryption: true\nwebrtcServerCert: '{cert}'\nwebrtcServerKey: '{key}'\n"));
+        }
         fs::write(dir.0.join("mediamtx.yml"), config)?;
         Ok(dir)
     }
@@ -153,10 +165,10 @@ pub fn serve(
     };
     let credentials = crate::auth::AuthStore::load(
         crate::auth::path(),
-        network.web_bind.is_loopback(),
+        network.web_bind.is_loopback() && !network.tls_enabled(),
         bootstrap,
     )?;
-    if !network.web_bind.is_loopback() {
+    if !network.web_bind.is_loopback() && !network.tls_enabled() {
         eprintln!(
             "Remote control uses HTTP Basic authentication, not TLS. Use only a trusted encrypted network; never expose these ports to the Internet."
         );
@@ -229,8 +241,16 @@ pub fn serve(
     }
     println!("MediaMTX listeners ready; starting camera publisher");
     println!("RTSP   : {publish_url}");
-    println!("WebRTC : http://127.0.0.1:{}/zwo/", network.webrtc_port);
-    println!("HLS    : http://127.0.0.1:{}/zwo/", network.hls_port);
+    println!(
+        "WebRTC : {}://127.0.0.1:{}/zwo/",
+        network.scheme(),
+        network.webrtc_port
+    );
+    println!(
+        "HLS    : {}://127.0.0.1:{}/zwo/",
+        network.scheme(),
+        network.hls_port
+    );
     println!("Viewing is unauthenticated; use on a trusted LAN only.");
     let mut web = WebServer::start(
         video_path,
@@ -242,8 +262,10 @@ pub fn serve(
         credentials,
     )?;
     println!(
-        "Control panel listening on {}:{}",
-        network.web_bind, network.web_port
+        "Control panel listening on {}://{}:{}",
+        network.scheme(),
+        network.web_bind,
+        network.web_port
     );
     let mut rollback: Option<(VideoConfig, Option<String>)> = None;
     loop {

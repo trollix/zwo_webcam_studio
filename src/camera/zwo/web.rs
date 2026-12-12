@@ -266,6 +266,15 @@ async fn save(
 async fn index(State(state): State<HttpState>) -> Html<String> {
     Html(
         include_str!("web/index.html")
+            .replace("__MEDIA_SCHEME__", state.network.scheme())
+            .replace(
+                "__SECURITY_NOTICE__",
+                if state.network.tls_enabled() {
+                    "securityHttps"
+                } else {
+                    "securityHttp"
+                },
+            )
             .replace(
                 "__AUTH_ENABLED__",
                 if state.auth.is_some() {
@@ -419,6 +428,78 @@ mod auth_tests {
         assert!(basic_password("Bearer token").is_none());
     }
 
+    // Supply a local test certificate, its key and the CA PEM. No camera is used.
+    #[test]
+    #[ignore = "requires ZWO_TLS_TEST_CERT, ZWO_TLS_TEST_KEY, ZWO_TLS_TEST_CA and curl"]
+    fn tls_http_without_camera() {
+        let cert = std::env::var_os("ZWO_TLS_TEST_CERT").expect("test certificate");
+        let key = std::env::var_os("ZWO_TLS_TEST_KEY").expect("test key");
+        let ca = std::env::var_os("ZWO_TLS_TEST_CA").expect("test CA");
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Some(Arc::new(tokio::sync::Mutex::new(
+            AuthStore::load(
+                dir.path().join("auth.phc"),
+                false,
+                Some("test-password".into()),
+            )
+            .unwrap()
+            .unwrap(),
+        )));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tls = runtime
+            .block_on(axum_server::tls_rustls::RustlsConfig::from_pem_file(
+                cert, key,
+            ))
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop, shutdown) = oneshot::channel();
+        let router = Router::new()
+            .route("/", get(|| async { "OK" }))
+            .layer(middleware::from_fn_with_state(auth, authorize));
+        let worker = thread::spawn(move || {
+            runtime
+                .block_on(serve_router(listener, router, Some(tls), shutdown))
+                .unwrap()
+        });
+        let url = format!("https://localhost:{port}/");
+        let check = |password: Option<&str>| {
+            let mut cmd = std::process::Command::new("curl");
+            cmd.args([
+                "--noproxy",
+                "*",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "10",
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{http_code}",
+                "--cacert",
+            ])
+            .arg(&ca);
+            if let Some(password) = password {
+                cmd.arg("--user").arg(format!("admin:{password}"));
+            }
+            let output = cmd.arg(&url).output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(check(None), "401");
+        assert_eq!(check(Some("test-password")), "200");
+        stop.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
     #[test]
     fn password_change_http_without_camera() {
         use axum::{body::Body, http::Request};
@@ -467,6 +548,37 @@ mod auth_tests {
     }
 }
 
+// Shared by the production panel and the opt-in TLS smoke test.
+async fn serve_router(
+    listener: TcpListener,
+    router: Router,
+    tls: Option<axum_server::tls_rustls::RustlsConfig>,
+    shutdown_rx: oneshot::Receiver<()>,
+) -> std::io::Result<()> {
+    if let Some(config) = tls {
+        let server = axum_server::tls_rustls::from_tcp_rustls(listener, config)?;
+        let handle = axum_server::Handle::new();
+        let stop = handle.clone();
+        let task = tokio::spawn(async move {
+            let _ = shutdown_rx.await;
+            stop.graceful_shutdown(Some(Duration::from_secs(3)));
+        });
+        let result = server
+            .handle(handle)
+            .serve(router.into_make_service())
+            .await;
+        task.abort();
+        result
+    } else {
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    }
+}
+
 pub(super) struct WebServer {
     receiver: mpsc::Receiver<Request>,
     video: Arc<Mutex<VideoState>>,
@@ -509,6 +621,14 @@ impl WebServer {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        // Parse the PEM files before starting the worker: never fall back to HTTP.
+        let tls = match (&network.tls_cert, &network.tls_key) {
+            (Some(cert), Some(key)) => Some(runtime.block_on(
+                axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key),
+            )?),
+            (None, None) => None,
+            _ => return Err("Incomplete TLS configuration".into()),
+        };
         let (sender, receiver) = mpsc::channel(16);
         let (shutdown, shutdown_rx) = oneshot::channel();
         let auth = credentials.map(|store| Arc::new(tokio::sync::Mutex::new(store)));
@@ -537,19 +657,7 @@ impl WebServer {
             .name("zwo-web".into())
             .spawn(move || {
                 runtime.block_on(async move {
-                    let listener = match tokio::net::TcpListener::from_std(listener) {
-                        Ok(listener) => listener,
-                        Err(error) => {
-                            eprintln!("Web listener: {error}");
-                            return;
-                        }
-                    };
-                    if let Err(error) = axum::serve(listener, router)
-                        .with_graceful_shutdown(async {
-                            let _ = shutdown_rx.await;
-                        })
-                        .await
-                    {
+                    if let Err(error) = serve_router(listener, router, tls, shutdown_rx).await {
                         eprintln!("Web server: {error}");
                     }
                 });

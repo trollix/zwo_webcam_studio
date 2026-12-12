@@ -53,7 +53,7 @@ Do not reset while a server using the same credentials file is running.
 
 ## Transport security
 
-This version does not implement TLS. HTTP Basic credentials can be read on an
-untrusted network. Use localhost or a trusted encrypted network/HTTPS reverse
-proxy. The separately served RTSP, HLS and WebRTC video paths are not protected
-by this web password. Do not expose these ports to the Internet.
+HTTP Basic credentials can be read on an untrusted network unless TLS is used.
+Configure the optional native TLS mode as documented in TLS.md. The separately
+served RTSP, HLS and WebRTC video paths are not protected by this web password.
+RTSP remains unencrypted. Do not expose these ports to the Internet.
