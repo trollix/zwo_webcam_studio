@@ -12,6 +12,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
+const STATS_INTERVAL: Duration = Duration::from_secs(5);
+
+fn report_interval(value: Option<&str>) -> Result<Duration, Box<dyn Error>> {
+    let seconds = match value {
+        None => 60,
+        Some(value) => value
+            .parse::<u64>()
+            .map_err(|_| "ZWO_LOG_INTERVAL_SECONDS must be an integer from 5 to 3600")?,
+    };
+    if !(5..=3600).contains(&seconds) {
+        return Err("ZWO_LOG_INTERVAL_SECONDS must be an integer from 5 to 3600".into());
+    }
+    Ok(Duration::from_secs(seconds))
+}
 
 pub(super) fn install_stop_handler() -> Result<(), Box<dyn Error>> {
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
@@ -66,6 +80,13 @@ pub(super) fn publish_rtsp(
     let gop = (fps * 2).to_string();
     let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
     let ffmpeg = crate::runtime::tool_path("ZWO_FFMPEG", "ffmpeg");
+    let log_setting = match std::env::var("ZWO_LOG_INTERVAL_SECONDS") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let log_interval = report_interval(log_setting.as_deref())?;
+
     if exposure_us as f64 / 1_000_000.0 > interval.as_secs_f64() {
         eprintln!("Warning: exposure is longer than the requested frame interval");
     }
@@ -143,6 +164,8 @@ pub(super) fn publish_rtsp(
             let started = Instant::now();
             let mut last_report = started;
             let mut last_frames = 0_u64;
+            let mut last_log = started;
+            let mut last_logged_frames = 0_u64;
             let mut frames = 0_u64;
             while !STOP.load(Ordering::Relaxed) {
                 let tick = Instant::now();
@@ -168,9 +191,8 @@ pub(super) fn publish_rtsp(
                 frames += 1;
                 let now = Instant::now();
                 let period = now.duration_since(last_report);
-                if period >= Duration::from_secs(5) {
+                if period >= STATS_INTERVAL {
                     let rate = (frames - last_frames) as f64 / period.as_secs_f64();
-                    println!("Frames sent: {frames}; acquisition rate: {rate:.2} FPS");
                     if let Some(panel) = web.as_deref_mut() {
                         panel.set_stats(frames, rate);
                         if last_frames == 0 {
@@ -179,6 +201,13 @@ pub(super) fn publish_rtsp(
                     }
                     last_report = now;
                     last_frames = frames;
+                }
+                let log_period = now.duration_since(last_log);
+                if log_period >= log_interval {
+                    let rate = (frames - last_logged_frames) as f64 / log_period.as_secs_f64();
+                    println!("Frames sent: {frames}; acquisition rate: {rate:.2} FPS");
+                    last_log = now;
+                    last_logged_frames = frames;
                 }
                 if let Some(delay) = interval.checked_sub(tick.elapsed()) {
                     std::thread::sleep(delay);
@@ -198,4 +227,27 @@ pub(super) fn publish_rtsp(
         elapsed.as_secs_f64()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_log_interval_defaults_to_one_minute() {
+        assert_eq!(report_interval(None).unwrap(), Duration::from_secs(60));
+        assert_eq!(STATS_INTERVAL, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stream_log_interval_supports_diagnostics_and_rejects_invalid_values() {
+        assert_eq!(report_interval(Some("5")).unwrap(), Duration::from_secs(5));
+        assert_eq!(
+            report_interval(Some("3600")).unwrap(),
+            Duration::from_secs(3600)
+        );
+        for value in ["", "0", "4", "3601", "-1", "abc"] {
+            assert!(report_interval(Some(value)).is_err(), "{value}");
+        }
+    }
 }
