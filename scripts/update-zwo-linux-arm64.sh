@@ -4,7 +4,20 @@ set -Eeuo pipefail
 umask 077
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || fail 'Run with sudo.'
-[[ $# -eq 1 ]] || fail "Usage: $0 /path/to/linux-arm64 | --finalize-auth"
+usage() { fail "Usage: $0 {/path/to/linux-arm64|--finalize-auth} [--tls-name HOST] [--tls-ca PEM]"; }
+[[ $# -ge 1 ]] || usage
+action=$1
+shift
+tls_name=127.0.0.1
+tls_ca=
+tls_options=false
+while (( $# )); do
+  case $1 in
+    --tls-name) [[ $# -ge 2 && $2 != --* ]] || usage; tls_name=$2; tls_options=true; shift 2 ;;
+    --tls-ca) [[ $# -ge 2 && $2 != --* ]] || usage; tls_ca=$2; tls_options=true; shift 2 ;;
+    *) usage ;;
+  esac
+done
 [[ $(dpkg --print-architecture) == arm64 ]] || fail 'ARM64 required.'
 . /etc/os-release
 [[ ${VERSION_CODENAME:-} == trixie ]] || fail 'Debian 13 required.'
@@ -40,6 +53,46 @@ rtsp_port=$(get_port rtsp_port) || fail 'Cannot parse rtsp_port.'
 web_bind=$(awk '/^[[:space:]]*web_bind[[:space:]]*=/ {sub(/#.*/, ""); sub(/^[^=]*=/, ""); gsub(/[[:space:]\"]/, ""); print}' "$conf/network.toml")
 case $web_bind in 0.0.0.0|127.0.0.1) ;; *) fail 'Custom web_bind; review health check manually.';; esac
 for cmd in curl ffmpeg timeout runuser flock; do command -v "$cmd" >/dev/null || fail "Missing tool: $cmd"; done
+# TLS options only select the certificate identity and trust anchor for the local probe.
+# The service configuration still controls whether TLS is enabled.
+# Accept the flat, unquoted key syntax produced/documented by our installer only.
+tls_count() {
+  awk -v key="$1" '$0 ~ "^[[:space:]]*" key "[[:space:]]*=" {n++} END {print n+0}' "$conf/network.toml"
+}
+cert_count=$(tls_count tls_cert)
+key_count=$(tls_count tls_key)
+probe_args=(--noproxy '*' --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 3)
+case "$cert_count:$key_count" in
+  0:0)
+    [[ $tls_options == false ]] || fail 'TLS options supplied but network.toml has no TLS configuration.'
+    # Reject quoted TLS keys rather than silently selecting HTTP.
+    if grep -Eq "^[[:space:]]*['\"]tls_(cert|key)['\"][[:space:]]*=" "$conf/network.toml"; then
+      fail 'Use unquoted tls_cert and tls_key in network.toml.'
+    fi
+    probe_url="http://127.0.0.1:$web_port/"
+    probe_args+=(--proto '=http')
+    ;;
+  1:1)
+    # A DNS name or IPv4 literal only; no URL, port, userinfo, wildcard or IPv6.
+    [[ $tls_name =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || fail 'Invalid --tls-name (use a DNS hostname or IPv4 address).'
+    probe_url="https://$tls_name:$web_port/"
+    probe_args+=(--proto '=https' --connect-to "$tls_name:$web_port:127.0.0.1:$web_port")
+    if [[ -n $tls_ca ]]; then
+      tls_ca=$(realpath "$tls_ca")
+      [[ -f $tls_ca && -r $tls_ca ]] || fail 'TLS CA file not readable.'
+      probe_args+=(--cacert "$tls_ca")
+    fi
+    ;;
+  *) fail 'Incomplete or duplicate TLS settings in network.toml.' ;;
+esac
+probe_status() {
+  # --disable must be first: never accept a curlrc that turns off verification.
+  curl --disable "${probe_args[@]}" "$probe_url"
+}
+# Check the currently running endpoint before stopping it. Never fall back to HTTP
+# if HTTPS was configured; a wrong CA/name must not cause a service outage.
+current_status=$(probe_status) || fail 'Current web probe failed; check protocol, certificate trust/name and port before upgrading.'
+[[ $current_status == 401 ]] || fail "Expected authenticated web endpoint (401); got $current_status. No update made."
 check_hash() {
   [[ -f $auth && ! -L $auth ]] && [[ $(stat -c '%U:%a' "$auth") == zwo-studio:600 ]] && grep -q '^\$argon2id\$' "$auth"
 }
@@ -48,8 +101,7 @@ health() {
   for ((i=0;i<20;i++)); do
     if systemctl is-active --quiet "$service"; then
       pid=$(systemctl show -p MainPID --value "$service")
-      status=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$web_port/" || true)
-      if [[ $pid != 0 && $status == 401 ]] && check_hash; then
+      if status=$(probe_status) && [[ $pid != 0 && $status == 401 ]] && check_hash; then
         if timeout -k 2 15 ffmpeg -hide_banner -loglevel error -nostdin -rtsp_transport tcp \
           -i "rtsp://127.0.0.1:$rtsp_port/zwo" -map 0:v:0 -frames:v 1 -c:v copy -f null - >/dev/null 2>&1; then
           sleep 2
@@ -90,7 +142,7 @@ rollback() {
 trap rollback EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-if [[ $1 == --finalize-auth ]]; then
+if [[ $action == --finalize-auth ]]; then
   check_hash || fail 'No valid-looking migrated hash; refusing to remove bootstrap password.'
   [[ -f $legacy && ! -L $legacy ]] || fail 'Legacy environment file missing or unexpected.'
   [[ $(grep -Fxc "$legacy_line" "$unit") == 1 ]] || fail 'Unexpected legacy EnvironmentFile configuration.'
@@ -113,7 +165,7 @@ if [[ $1 == --finalize-auth ]]; then
   echo 'Legacy plaintext password file removed. The Argon2id hash remains active.'
   echo 'Old binary backups cannot use the hash: do not downgrade without a recovery plan.'
 else
-  src=$(realpath "$1")
+  src=$(realpath "$action")
   [[ -f $src/zwo-camera-studio ]] || fail 'Missing new executable in package.'
   [[ $src != "$app" ]] || fail 'Source must be separate from installed application.'
   [[ -f $legacy || -f $auth ]] || fail 'No existing credentials; refusing to proceed.'
@@ -134,8 +186,15 @@ else
   systemctl start "$service"
   health || fail 'New service did not pass authentication/hash/RTSP checks.'
   phase=none
-  echo 'Update passed: service active, HTTP authentication required, Argon2id hash present and RTSP readable.'
+  echo "Update passed: service active, ${probe_url%%:*} authentication required, Argon2id hash present and RTSP readable."
   echo 'Verify browser login, change the password, then log in again.'
-  if [[ -f $legacy ]]; then echo "After browser verification, run: sudo bash $0 --finalize-auth"; fi
+  if [[ -f $legacy ]]; then
+    printf 'After browser verification, run: sudo bash %q --finalize-auth' "$0"
+    if [[ $cert_count == 1 ]]; then
+      printf ' --tls-name %q' "$tls_name"
+      if [[ -n $tls_ca ]]; then printf ' --tls-ca %q' "$tls_ca"; fi
+    fi
+    printf '\n'
+  fi
 fi
 printf 'Private backup: %s\n' "$backup"
