@@ -14,7 +14,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 sdk=${ZWO_SDK:-vendor/zwo/linux-arm64/libASICamera2.so}
 mediamtx=${ZWO_MEDIAMTX:-$(command -v mediamtx)}
 installer=scripts/install-zwo-linux-arm64.sh
-for f in "$sdk" "$mediamtx" "$installer"; do
+updater=scripts/update-zwo-linux-arm64.sh
+for f in "$sdk" "$mediamtx" "$installer" "$updater"; do
   [[ -f "$f" ]] || { echo "Missing: $f" >&2; exit 1; }
 done
 # Build with the checked-in dependency lockfile.
@@ -36,6 +37,7 @@ install -m 755 "$bin" "$root/zwo-camera-studio"
 install -m 644 "$sdk" "$root/runtime/libASICamera2.so"
 install -m 755 "$mediamtx" "$root/runtime/mediamtx"
 install -m 755 "$installer" "$tmp/install-zwo-linux-arm64.sh"
+install -m 755 "$updater" "$tmp/update-zwo-linux-arm64.sh"
 for f in "$root/zwo-camera-studio" "$root/runtime/libASICamera2.so"; do
   deps=$(ldd "$f")
   printf '%s\n' "$deps"
@@ -55,9 +57,10 @@ done
 } > "$tmp/BUILD-INFO.txt"
 name="zwo-camera-studio-${version}-linux-arm64-local.tar.gz"
 # Archive only the explicitly staged files. Never archive the development directory.
-tar -C "$tmp" -czf "$tmp/$name" linux-arm64 install-zwo-linux-arm64.sh BUILD-INFO.txt
+tar -C "$tmp" -czf "$tmp/$name" linux-arm64 install-zwo-linux-arm64.sh update-zwo-linux-arm64.sh BUILD-INFO.txt
 mv -f -- "$tmp/$name" "dist/$name"
 (cd dist && sha256sum "$name" > "$name.sha256")
 printf '\nLocal test package (not approved for public redistribution):\n'
 ls -lh "dist/$name" "dist/$name.sha256"
 tar -tzf "dist/$name"
+printf '\nUse the contents extracted from this new archive, not an old dist/linux-arm64 directory.\n'
