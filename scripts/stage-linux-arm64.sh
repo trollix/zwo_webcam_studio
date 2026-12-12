@@ -15,9 +15,26 @@ sdk=${ZWO_SDK:-vendor/zwo/linux-arm64/libASICamera2.so}
 mediamtx=${ZWO_MEDIAMTX:-$(command -v mediamtx)}
 installer=scripts/install-zwo-linux-arm64.sh
 updater=scripts/update-zwo-linux-arm64.sh
-for f in "$sdk" "$mediamtx" "$installer" "$updater"; do
+for f in "$sdk" "$mediamtx" "$installer" "$updater" LICENSE \
+  licenses/ZWO-1.42.txt licenses/ZWO-1.42-linux-arm64.sha256 \
+  licenses/MediaMTX.txt licenses/THIRD-PARTY.md \
+  licenses/about-linux.toml licenses/about.hbs; do
   [[ -f "$f" ]] || { echo "Missing: $f" >&2; exit 1; }
 done
+# Tie the ZWO license to the exact official binary selected for staging.
+expected=$(cat licenses/ZWO-1.42-linux-arm64.sha256)
+actual=$(sha256sum "$sdk" | cut -d ' ' -f1)
+[[ $expected =~ ^[0-9a-f]{64}$ && $actual == "$expected" ]] || {
+  echo 'ZWO SDK does not match the recorded official 1.42 ARM64 binary.' >&2; exit 1;
+}
+mtx_version=$("$mediamtx" --version)
+case "$mtx_version" in
+  v1.22.1|1.22.1) ;;
+  *) echo "MediaMTX version differs from the reviewed version: $mtx_version" >&2; exit 1 ;;
+esac
+command -v cargo-about >/dev/null || {
+  echo 'Build tool missing: cargo-about. Install it with cargo install cargo-about --version 0.9.3 --locked --features cli.' >&2; exit 1;
+}
 # Build with the checked-in dependency lockfile.
 cargo build --release --locked
 bin=target/release/zwo-camera-studio
@@ -38,6 +55,15 @@ install -m 644 "$sdk" "$root/runtime/libASICamera2.so"
 install -m 755 "$mediamtx" "$root/runtime/mediamtx"
 install -m 755 "$installer" "$tmp/install-zwo-linux-arm64.sh"
 install -m 755 "$updater" "$tmp/update-zwo-linux-arm64.sh"
+# Copy only reviewed, explicitly named files. Never copy a whole personal directory.
+install -d -m 755 "$tmp/licenses"
+install -m 644 LICENSE "$tmp/LICENSE"
+for f in ZWO-1.42.txt ZWO-1.42-linux-arm64.sha256 MediaMTX.txt THIRD-PARTY.md; do
+  install -m 644 "licenses/$f" "$tmp/licenses/$f"
+done
+cargo about generate --locked --fail -c licenses/about-linux.toml \
+  licenses/about.hbs > "$tmp/licenses/Rust-dependencies.txt"
+[[ -s "$tmp/licenses/Rust-dependencies.txt" ]] || { echo 'Empty Rust license report.' >&2; exit 1; }
 for f in "$root/zwo-camera-studio" "$root/runtime/libASICamera2.so"; do
   deps=$(ldd "$f")
   printf '%s\n' "$deps"
@@ -51,13 +77,14 @@ done
   printf 'Working tree (tracked files): %s\n' "$(if git diff --quiet HEAD --; then echo clean; else echo modified; fi)"
   printf 'Target: Debian 13 / Linux ARM64\n'
   rustc --version
+  cargo about --version
   "$root/runtime/mediamtx" --version
   printf 'SDK SHA256: '
   sha256sum "$root/runtime/libASICamera2.so" | cut -d ' ' -f1
 } > "$tmp/BUILD-INFO.txt"
 name="zwo-camera-studio-${version}-linux-arm64-local.tar.gz"
 # Archive only the explicitly staged files. Never archive the development directory.
-tar -C "$tmp" -czf "$tmp/$name" linux-arm64 install-zwo-linux-arm64.sh update-zwo-linux-arm64.sh BUILD-INFO.txt
+tar -C "$tmp" -czf "$tmp/$name" linux-arm64 install-zwo-linux-arm64.sh update-zwo-linux-arm64.sh BUILD-INFO.txt LICENSE licenses
 mv -f -- "$tmp/$name" "dist/$name"
 (cd dist && sha256sum "$name" > "$name.sha256")
 printf '\nLocal test package (not approved for public redistribution):\n'
