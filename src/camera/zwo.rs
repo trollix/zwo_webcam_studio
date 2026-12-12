@@ -111,7 +111,7 @@ fn image_format_name(value: c_int) -> String {
 }
 
 fn print_camera(index: c_int, info: &AsiCameraInfo) {
-    let name_bytes = info.name.map(|c| c as u8);
+    let name_bytes = info.name.map(|c| c.to_ne_bytes()[0]);
 
     let name = CStr::from_bytes_until_nul(&name_bytes)
         .map(|s| s.to_string_lossy())
@@ -201,7 +201,7 @@ fn check(result: c_int, operation: &str) -> Result<(), Box<dyn Error>> {
 }
 
 fn c_string<const N: usize>(value: &[c_char; N]) -> String {
-    let bytes = value.map(|c| c as u8);
+    let bytes = value.map(|c| c.to_ne_bytes()[0]);
 
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(N);
 
