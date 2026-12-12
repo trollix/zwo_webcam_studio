@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ZWO Camera Studio: local ARM64 installer with Argon2id (Debian 13 / Raspberry Pi OS).
-# Install a previously built distribution; no compilation or remote binary download.
+# Install a previously built distribution; external mode fetches pinned upstream MediaMTX.
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
@@ -9,9 +9,27 @@ set -euo pipefail
 . /etc/os-release
 [[ ${VERSION_CODENAME:-} == trixie ]] || { echo 'This test installer targets Debian 13 (trixie).' >&2; exit 1; }
 src=$(realpath "$1")
-for f in zwo-camera-studio runtime/libASICamera2.so runtime/mediamtx; do
+for f in zwo-camera-studio runtime/libASICamera2.so; do
   [[ -f "$src/$f" ]] || { echo "Missing $src/$f" >&2; exit 1; }
 done
+notices=$(dirname "$src")/licenses
+mtx_source="$src/runtime/mediamtx"
+mtx_mode=local
+if [[ -f "$src/runtime/mediamtx.external" ]]; then
+  [[ ! -e $mtx_source ]] || { echo 'Ambiguous MediaMTX package.' >&2; exit 1; }
+  [[ $(cat "$src/runtime/mediamtx.external") == v1.22.1 ]] || { echo 'Unsupported MediaMTX version.' >&2; exit 1; }
+  mtx_mode=external
+  for f in MediaMTX-1.22.1-linux-arm64.sha256 MediaMTX-1.22.1-linux-arm64.buildinfo.txt MediaMTX.txt ZWO-1.42.txt ZWO-1.42-linux-arm64.sha256 Rust-dependencies.txt THIRD-PARTY.md; do
+    [[ -s "$notices/$f" ]] || { echo "Missing $notices/$f" >&2; exit 1; }
+  done
+  [[ -s "$(dirname "$src")/LICENSE" ]] || { echo 'Missing application LICENSE.' >&2; exit 1; }
+  mtx_expected=$(cat "$notices/MediaMTX-1.22.1-linux-arm64.sha256")
+  [[ $mtx_expected =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid MediaMTX archive SHA256.' >&2; exit 1; }
+  sdk_expected=$(cat "$notices/ZWO-1.42-linux-arm64.sha256")
+  [[ $sdk_expected =~ ^[0-9a-f]{64}$ && $(sha256sum "$src/runtime/libASICamera2.so" | cut -d ' ' -f1) == "$sdk_expected" ]] || { echo 'SDK checksum mismatch.' >&2; exit 1; }
+else
+  [[ -f $mtx_source ]] || { echo "Missing $mtx_source" >&2; exit 1; }
+fi
 app=/opt/zwo-camera-studio
 state=/var/lib/zwo-camera-studio
 conf=/etc/zwo-camera-studio
@@ -39,6 +57,21 @@ env -u ZWO_WEB_PASSWORD ZWO_AUTH_CONFIG="$secret_tmp/auth.phc" \
 apt-get update
 apt-get install -y --no-install-recommends ffmpeg libusb-1.0-0 libstdc++6 libgcc-s1 curl ca-certificates
 
+# Download into a private directory, check the exact archive BEFORE extracting.
+if [[ $mtx_mode == external ]]; then
+  archive="$secret_tmp/mediamtx.tar.gz"
+  curl --proto '=https' --proto-redir '=https' -fL --retry 3 --connect-timeout 15 --max-time 300 \
+    'https://github.com/bluenviron/mediamtx/releases/download/v1.22.1/mediamtx_v1.22.1_linux_arm64.tar.gz' \
+    -o "$archive"
+  printf '%s  %s\n' "$mtx_expected" "$archive" | sha256sum --check --status || { echo 'MediaMTX archive checksum mismatch; installation stopped.' >&2; exit 1; }
+  mtx_source="$secret_tmp/mediamtx"
+  tar -xOzf "$archive" mediamtx > "$mtx_source"
+  tar -xOzf "$archive" LICENSE > "$secret_tmp/MediaMTX-upstream.txt"
+  [[ -s $mtx_source && -s "$secret_tmp/MediaMTX-upstream.txt" ]] || { echo 'Incomplete upstream archive.' >&2; exit 1; }
+  chmod 755 "$mtx_source"
+  case $("$mtx_source" --version) in v1.22.1|1.22.1) ;; *) echo 'Unexpected MediaMTX version.' >&2; exit 1 ;; esac
+fi
+
 groupadd -f zwo-camera
 if ! id zwo-studio >/dev/null 2>&1; then
   useradd --system --gid zwo-camera --groups video --home-dir "$state" --no-create-home --shell /usr/sbin/nologin zwo-studio
@@ -50,7 +83,16 @@ install -d -m 755 "$app" "$app/runtime" "$conf"
 install -d -o zwo-studio -g zwo-camera -m 750 "$state"
 install -m 755 "$src/zwo-camera-studio" "$app/"
 install -m 644 "$src/runtime/libASICamera2.so" "$app/runtime/"
-install -m 755 "$src/runtime/mediamtx" "$app/runtime/"
+install -m 755 "$mtx_source" "$app/runtime/mediamtx"
+# Retain notices for the installed copy, not only the downloaded archive.
+if [[ -d $notices ]]; then
+  install -d -m 755 "$app/licenses"
+  for f in ZWO-1.42.txt ZWO-1.42-linux-arm64.sha256 MediaMTX.txt MediaMTX-1.22.1-linux-arm64.sha256 MediaMTX-1.22.1-linux-arm64.buildinfo.txt Rust-dependencies.txt THIRD-PARTY.md; do
+    if [[ -f "$notices/$f" ]]; then install -m 644 "$notices/$f" "$app/licenses/$f"; fi
+  done
+  if [[ -f "$(dirname "$src")/LICENSE" ]]; then install -m 644 "$(dirname "$src")/LICENSE" "$app/LICENSE"; fi
+  if [[ $mtx_mode == external ]]; then install -m 644 "$secret_tmp/MediaMTX-upstream.txt" "$app/licenses/MediaMTX-upstream.txt"; fi
+fi
 
 cat > /etc/udev/rules.d/99-zwo-camera.rules <<'RULE'
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03c3", MODE="0660", GROUP="zwo-camera"
