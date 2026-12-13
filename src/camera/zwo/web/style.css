@@ -39,3 +39,10 @@ input[type=checkbox]{accent-color:var(--royal)}
 :root[data-theme="light"] .password-toggle:hover,:root[data-theme="light"] .password-toggle.password-visible{color:#087b78}
 :root[data-theme="light"] :is(button,input,select,a,summary):focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 :root[data-theme="light"] .password-toggle:focus-visible{outline-offset:1px}
+
+/* MediumVioletRed - Sign out */
+#logout {
+    background: var(--violet);
+    border-color: var(--violet);
+    color: #FFFFFF;
+}
