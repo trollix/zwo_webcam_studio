@@ -1,4 +1,6 @@
 {
+  "themeLight": "Switch to light theme",
+  "themeDark": "Switch to dark theme",
   "activeVideo": "Active stream:",
   "actualFps": "Measured FPS",
   "apply": "Apply",

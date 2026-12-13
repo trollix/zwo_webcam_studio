@@ -2,6 +2,25 @@
 const $=id=>document.getElementById(id);
 let words=Object.create(null), lang='en', message='', busy=false;
 const t=key=>words[lang]?.[key]??words.en?.[key]??key;
+// The theme is a browser-local preference, shared by login and studio.
+const themeButton=$('theme-toggle');
+let theme='dark';
+try{if(localStorage.getItem('zwo-theme')==='light')theme='light';}catch{}
+function renderTheme(){
+ const light=theme==='light';
+ document.documentElement.dataset.theme=theme;
+ const key=light?'themeDark':'themeLight';
+ const label=words[lang]?.[key]??words.en?.[key]??(light?'Switch to dark theme':'Switch to light theme');
+ themeButton.setAttribute('aria-label',label);themeButton.title=label;
+ themeButton.querySelector('.theme-sun').toggleAttribute('hidden',light);
+ themeButton.querySelector('.theme-moon').toggleAttribute('hidden',!light);
+}
+themeButton.onclick=()=>{
+ theme=theme==='light'?'dark':'light';
+ try{localStorage.setItem('zwo-theme',theme);}catch{}
+ renderTheme();
+};
+renderTheme();
 function selectLanguage(value){
  for(const code of [value,value?.split('-')[0]]){
   if(code&&Object.hasOwn(words,code.toLowerCase()))return code.toLowerCase();
@@ -9,6 +28,7 @@ function selectLanguage(value){
  return null;
 }
 function render(){
+ renderTheme();
  document.documentElement.lang=lang;
  $('language').value=lang;
  $('language').setAttribute('aria-label',t('languageSelector'));

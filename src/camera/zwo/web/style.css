@@ -11,3 +11,31 @@
 
 /* Independent password visibility controls; values remain masked by default. */
 .password-field{display:grid;gap:4px;min-width:0}.password-control{position:relative;min-width:0}.password-control input{padding-right:44px}.password-toggle{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:38px;height:30px;display:grid;place-items:center;padding:0;border:0;background:transparent;color:var(--muted);border-radius:4px}.password-toggle svg{width:20px;height:20px}.password-toggle:hover,.password-toggle.password-visible{color:#48D1CC}.password-toggle:focus-visible{outline:2px solid #48D1CC;outline-offset:1px}
+
+/* Shared identity: RoyalBlue, MediumTurquoise, MediumVioletRed, Gold.
+   Use contrast-adjusted accents for text on each background. */
+:root{--royal:#4169E1;--turquoise:#48D1CC;--violet:#C71585;--gold:#FFD700;--green:var(--turquoise);--danger:#ff91d0}
+header{border-top:3px solid var(--royal)}
+button{background:var(--royal);color:#fff;border-color:var(--royal)}
+button:hover:not(:disabled){filter:brightness(1.08)}
+.error{color:var(--danger)}
+input[type=checkbox]{accent-color:var(--royal)}
+:root:not([data-theme="light"]) .theme-toggle{color:var(--gold)}
+:root:not([data-theme="light"]) .theme-toggle:hover{color:var(--gold);border-color:var(--gold)}
+.password-toggle{border:0;background:transparent;color:var(--muted)}
+
+.theme-toggle{display:inline-grid;place-items:center;flex:0 0 auto;width:36px;height:36px;padding:0;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px}.theme-toggle svg{width:20px;height:20px}.theme-toggle:hover{color:var(--blue);border-color:var(--blue)}.theme-toggle:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+:root[data-theme="light"]{color-scheme:light;--bg:#f5f7fb;--panel:#fff;--line:#cbd5e1;--text:#172337;--muted:#4b5c72;--blue:#4169e1;--green:#087b78;--danger:var(--violet)}
+:root[data-theme="light"] header{background:var(--panel)}
+:root[data-theme="light"] input,:root[data-theme="light"] select{background:#fff;color:var(--text)}
+:root[data-theme="light"] button{background:#4169e1;color:#fff;border-color:#4169e1}
+:root[data-theme="light"] input[type=checkbox]{accent-color:#4169e1}
+:root[data-theme="light"] .error{color:var(--danger)}
+:root[data-theme="light"] .login-page .brand{color:var(--blue)}
+:root[data-theme="light"] .login-panel input:focus-visible,:root[data-theme="light"] .login-panel button:focus-visible,:root[data-theme="light"] #logout:focus-visible{outline-color:var(--royal)}
+:root[data-theme="light"] .theme-toggle{background:#fff;color:var(--blue);border-color:var(--line)}
+:root[data-theme="light"] .theme-toggle:hover{border-color:var(--blue);background:#edf2ff}
+:root[data-theme="light"] .password-toggle{background:transparent;color:var(--muted);border:0}
+:root[data-theme="light"] .password-toggle:hover,:root[data-theme="light"] .password-toggle.password-visible{color:#087b78}
+:root[data-theme="light"] :is(button,input,select,a,summary):focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+:root[data-theme="light"] .password-toggle:focus-visible{outline-offset:1px}

@@ -2,6 +2,25 @@
 const $=id=>document.getElementById(id);
 let words=Object.create(null), lang='en';
 const t=key=>words[lang]?.[key]??words.en?.[key]??key;
+// The theme is a browser-local preference, shared by login and studio.
+const themeButton=$('theme-toggle');
+let theme='dark';
+try{if(localStorage.getItem('zwo-theme')==='light')theme='light';}catch{}
+function renderTheme(){
+ const light=theme==='light';
+ document.documentElement.dataset.theme=theme;
+ const key=light?'themeDark':'themeLight';
+ const label=words[lang]?.[key]??words.en?.[key]??(light?'Switch to dark theme':'Switch to light theme');
+ themeButton.setAttribute('aria-label',label);themeButton.title=label;
+ themeButton.querySelector('.theme-sun').toggleAttribute('hidden',light);
+ themeButton.querySelector('.theme-moon').toggleAttribute('hidden',!light);
+}
+themeButton.onclick=()=>{
+ theme=theme==='light'?'dark':'light';
+ try{localStorage.setItem('zwo-theme',theme);}catch{}
+ renderTheme();
+};
+renderTheme();
 const labelName=name=>words[lang]?.names?.[name]??words.en?.names?.[name]??name;
 const encoderLabel=name=>words[lang]?.encoderNames?.[name]??words.en?.encoderNames?.[name]??name;
 function interpolate(key, values){return t(key).replace(/\{([a-zA-Z]+)\}/g,(match,name)=>Object.hasOwn(values,name)?String(values[name]):match);}
@@ -48,7 +67,7 @@ function create(c){
  rows.set(c.name,row);$(primary.has(c.name)?'primary':'other').append(root);return row;
 }
 function render(data){lastData=data;for(const c of data){let row=rows.get(c.name);if(!row)row=create(c);sync(row,c);}}
-function localize(){document.documentElement.lang=lang;$('language').value=lang;$('language').setAttribute('aria-label',t('languageSelector'));for(const el of document.querySelectorAll('[data-t]'))el.textContent=t(el.dataset.t);$('protocol').setAttribute('aria-label',t('protocol'));$('preview').title=t('video');showStatus();showConnection();render(lastData);renderVideo();renderSecurity();}
+function localize(){renderTheme();document.documentElement.lang=lang;$('language').value=lang;$('language').setAttribute('aria-label',t('languageSelector'));for(const el of document.querySelectorAll('[data-t]'))el.textContent=t(el.dataset.t);$('protocol').setAttribute('aria-label',t('protocol'));$('preview').title=t('video');showStatus();showConnection();render(lastData);renderVideo();renderSecurity();}
 $('language').onchange=()=>{lang=selectLanguage($('language').value)??'en';try{localStorage.setItem('zwo-language',lang);}catch{}localize();};
 function returnToLogin(){securityChanged=true;$('preview').src='about:blank';location.replace('/');}
 async function api(url,options){
