@@ -170,7 +170,7 @@ pub fn serve(
     )?;
     if !network.web_bind.is_loopback() && !network.tls_enabled() {
         eprintln!(
-            "Remote control uses HTTP Basic authentication, not TLS. Use only a trusted encrypted network; never expose these ports to the Internet."
+            "Remote control uses unencrypted HTTP session authentication, not TLS. Use only a trusted encrypted network; never expose these ports to the Internet."
         );
     }
     let publish_url = format!("rtsp://127.0.0.1:{}/zwo", network.rtsp_port);

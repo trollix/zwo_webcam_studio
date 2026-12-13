@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZWO Camera Studio</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body class="login-page">
+<header><h1><span class="brand">ZWO</span> Camera Studio</h1><select id="language" aria-label="Language" disabled></select></header>
+<main class="login-main">
+<section class="panel login-panel" aria-labelledby="login-title">
+<div class="login-accent"></div>
+<h2 id="login-title" data-t="loginTitle">Sign in</h2>
+<p class="muted" data-t="loginHint">Sign in to control your camera.</p>
+<form id="login-form" method="post" action="/api/security/login">
+<label><span data-t="securityUsername">Username</span><input id="login-username" autocomplete="username" value="admin" required maxlength="64"></label>
+<label><span data-t="loginPassword">Password</span><input id="login-password" type="password" autocomplete="current-password" required maxlength="128"></label>
+<button id="login-submit" type="submit" data-t="loginSubmit" disabled>Sign in</button>
+</form>
+<p id="login-status" class="status" role="status" aria-live="polite"></p>
+<p id="login-http" class="notice" data-t="securityHttp" hidden></p>
+<noscript>JavaScript is required to sign in.</noscript>
+</section>
+</main>
+<script src="/assets/login.js" defer></script>
+</body>
+</html>

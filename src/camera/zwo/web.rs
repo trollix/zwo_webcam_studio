@@ -6,9 +6,7 @@ use super::{
     profile::{Profile, Setting},
 };
 use crate::auth::AuthStore;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::path::PathBuf;
-type AuthState = Option<Arc<tokio::sync::Mutex<AuthStore>>>;
+mod session;
 use axum::{
     Json, Router,
     extract::State,
@@ -24,6 +22,8 @@ use axum::{
 };
 use libloading::{Library, Symbol};
 use serde::{Deserialize, Serialize};
+use session::{AuthState, SessionAuth};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::{
     error::Error,
@@ -310,57 +310,133 @@ async fn locales() -> impl IntoResponse {
     )
 }
 
-fn basic_password(header: &str) -> Option<Vec<u8>> {
-    let (scheme, encoded) = header.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("Basic") || encoded.len() > 200 {
-        return None;
-    }
-    let decoded = STANDARD.decode(encoded).ok()?;
-    Some(decoded.strip_prefix(b"admin:")?.to_vec())
+async fn login_javascript() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("web/login.js"),
+    )
 }
+
+fn csrf(headers: &axum::http::HeaderMap) -> bool {
+    // A cross-origin browser cannot send this header without a successful CORS preflight.
+    // No CORS permissions are configured. Applies to every state-changing route.
+    headers.get("x-zwo-request").and_then(|h| h.to_str().ok()) == Some("1")
+}
+
 async fn authorize(State(auth): State<AuthState>, request: HttpRequest, next: Next) -> Response {
-    if let Some(auth) = auth {
-        let password = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(basic_password);
-        let authorized = if let Some(password) = password {
-            let store = auth.lock_owned().await;
-            tokio::task::spawn_blocking(move || {
-                let valid = store.verify(&password);
-                // Serialize failed attempts and slow online guessing without blocking video acquisition.
-                if !valid {
-                    thread::sleep(Duration::from_secs(1));
-                }
-                valid
-            })
-            .await
-            .unwrap_or(false)
+    let method = request.method();
+    let path = request.uri().path();
+    let read = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+    let public = (read
+        && matches!(
+            path,
+            "/assets/style.css" | "/assets/login.js" | "/assets/locales.json"
+        ))
+        || (method == axum::http::Method::POST && path == "/api/security/login");
+    let mut response = if !read && !csrf(request.headers()) {
+        api_error(StatusCode::FORBIDDEN, "securityForbidden").into_response()
+    } else {
+        let authorized = if public {
+            true
+        } else if let Some(auth) = auth {
+            if let Some(token) = session::token(request.headers()) {
+                auth.lock().await.contains(&token)
+            } else {
+                false
+            }
         } else {
-            false
+            true
         };
-        if !authorized {
-            return (
+        if authorized {
+            next.run(request).await
+        } else if read && path == "/" {
+            // Preserve the updater's 401 contract, without triggering a Basic dialog.
+            (
                 StatusCode::UNAUTHORIZED,
-                [
-                    (
-                        header::WWW_AUTHENTICATE,
-                        "Basic realm=\"ZWO Camera Studio\"",
-                    ),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                "Authentication required",
+                Html(include_str!("web/login.html")),
             )
-                .into_response();
+                .into_response()
+        } else {
+            api_error(StatusCode::UNAUTHORIZED, "loginRequired").into_response()
         }
-    }
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
+    };
+    let headers = response.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
     );
+    headers.insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "x-frame-options",
+        axum::http::HeaderValue::from_static("DENY"),
+    );
     response
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    username: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<HttpState>,
+    headers: axum::http::HeaderMap,
+    Json(login): Json<Login>,
+) -> Result<Response, ApiError> {
+    let auth = state
+        .auth
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "securityDisabled"))?;
+    // At most one password verification at a time; don't queue expensive login attempts.
+    let mut auth = auth
+        .try_lock_owned()
+        .map_err(|_| api_error(StatusCode::TOO_MANY_REQUESTS, "loginRetry"))?;
+    if auth.rate_limited() {
+        return Err(api_error(StatusCode::TOO_MANY_REQUESTS, "loginRetry"));
+    }
+    let previous = session::token(&headers);
+    let result = tokio::task::spawn_blocking(move || {
+        let valid = auth.store.verify(login.password.as_bytes());
+        if !valid || login.username != "admin" {
+            auth.failed_attempt();
+            return Err(api_error(StatusCode::UNAUTHORIZED, "loginInvalid"));
+        }
+        let token = auth
+            .create()
+            .map_err(|key| api_error(StatusCode::SERVICE_UNAVAILABLE, key))?;
+        if let Some(previous) = previous {
+            auth.revoke(&previous);
+        }
+        Ok(token)
+    })
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "loginUnavailable"))??;
+    Ok((
+        [(
+            header::SET_COOKIE,
+            session::cookie(Some(&result), state.network.tls_enabled()),
+        )],
+        Json(()),
+    )
+        .into_response())
+}
+
+async fn logout(State(state): State<HttpState>, headers: axum::http::HeaderMap) -> Response {
+    if let (Some(auth), Some(token)) = (state.auth, session::token(&headers)) {
+        auth.lock().await.revoke(&token);
+    }
+    (
+        [(
+            header::SET_COOKIE,
+            session::cookie(None, state.network.tls_enabled()),
+        )],
+        Json(()),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -374,8 +450,8 @@ async fn change_password(
     State(state): State<HttpState>,
     headers: axum::http::HeaderMap,
     Json(change): Json<PasswordChange>,
-) -> Result<Json<()>, ApiError> {
-    // Custom header + JSON requires a preflight from other origins; no CORS is enabled.
+) -> Result<Response, ApiError> {
+    // Retain the password-specific header in addition to the general CSRF check.
     if headers
         .get("x-zwo-password-change")
         .and_then(|h| h.to_str().ok())
@@ -386,13 +462,27 @@ async fn change_password(
     let auth = state
         .auth
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "securityDisabled"))?;
-    let mut store = auth.lock_owned().await;
+    let mut auth = auth.lock_owned().await;
+    let token = session::token(&headers)
+        .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "loginRequired"))?;
+    if !auth.contains(&token) {
+        return Err(api_error(StatusCode::UNAUTHORIZED, "loginRequired"));
+    }
+    if auth.rate_limited() {
+        return Err(api_error(StatusCode::TOO_MANY_REQUESTS, "loginRetry"));
+    }
     let result = tokio::task::spawn_blocking(move || {
-        store.change(
+        let result = auth.store.change(
             change.current.as_bytes(),
             change.new.as_bytes(),
             change.confirmation.as_bytes(),
-        )
+        );
+        if result.is_ok() {
+            auth.revoke_all();
+        } else if result == Err("securityWrongPassword") {
+            auth.failed_attempt();
+        }
+        result
     })
     .await
     .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "securitySaveFailed"))?;
@@ -406,26 +496,325 @@ async fn change_password(
             key,
         )
     })?;
-    Ok(Json(()))
+    Ok((
+        [(
+            header::SET_COOKIE,
+            session::cookie(None, state.network.tls_enabled()),
+        )],
+        Json(()),
+    )
+        .into_response())
+}
+
+fn control_router(state: HttpState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/assets/style.css", get(stylesheet))
+        .route("/assets/app.js", get(javascript))
+        .route("/assets/login.js", get(login_javascript))
+        .route(
+            "/api/security/login",
+            post(login).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/security/logout", post(logout))
+        .route("/assets/locales.json", get(locales))
+        .route("/api/controls", get(list))
+        .route("/api/control", post(update))
+        .route("/api/settings/save", post(save))
+        .route("/api/video", get(video_state).post(save_video))
+        .route("/api/video/restart", post(restart_video))
+        .route(
+            "/api/security/password",
+            post(change_password).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.auth.clone(),
+            authorize,
+        ))
+        .with_state(state)
 }
 
 #[cfg(test)]
 mod auth_tests {
     use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    fn test_router(dir: &std::path::Path, tls: bool, enabled: bool) -> Router {
+        let auth = enabled.then(|| {
+            Arc::new(tokio::sync::Mutex::new(SessionAuth::new(
+                AuthStore::load(dir.join("auth.phc"), false, Some("old-password".into()))
+                    .unwrap()
+                    .unwrap(),
+            )))
+        });
+        let (sender, _receiver) = mpsc::channel(1);
+        let video = Arc::new(Mutex::new(VideoState {
+            path: dir.join("video.toml"),
+            active: VideoConfig {
+                width: 1920,
+                height: 1080,
+                fps: 5,
+                bitrate_kbps: 4000,
+                encoder: "libx264".into(),
+            },
+            saved: None,
+            max_width: None,
+            max_height: None,
+            frames: 0,
+            measured_fps: None,
+            encoders: vec![],
+            fallback_from: None,
+            restart_pending: None,
+            restarting: false,
+            restart_error: None,
+            generation: 0,
+        }));
+        let mut network = NetworkConfig::default();
+        if tls {
+            network.tls_cert = Some(dir.join("test-cert.pem"));
+            network.tls_key = Some(dir.join("test-key.pem"));
+        }
+        control_router(HttpState {
+            sender,
+            video,
+            network,
+            auth,
+        })
+    }
+
+    async fn call(
+        router: &Router,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: &str,
+        csrf: bool,
+    ) -> Response {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        if csrf {
+            builder = builder
+                .header("x-zwo-request", "1")
+                .header("x-zwo-password-change", "1");
+        }
+        router
+            .clone()
+            .oneshot(builder.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap()
+    }
+    fn cookie_value(response: &Response) -> String {
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+    async fn sign_in(router: &Router, password: &str) -> Response {
+        call(
+            router,
+            "POST",
+            "/api/security/login",
+            None,
+            &format!(r#"{{"username":"admin","password":"{password}"}}"#),
+            true,
+        )
+        .await
+    }
+
     #[test]
-    fn parses_only_admin_basic_credentials() {
-        assert_eq!(
-            basic_password(&format!(
-                "Basic {}",
-                STANDARD.encode(b"admin:test-password")
-            )),
-            Some(b"test-password".to_vec())
-        );
-        assert!(basic_password("Basic invalid!").is_none());
-        assert!(
-            basic_password(&format!("Basic {}", STANDARD.encode(b"user:test-password"))).is_none()
-        );
-        assert!(basic_password("Bearer token").is_none());
+    fn sessions_and_password_change_without_camera() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let router = test_router(dir.path(), true, true);
+            let response = call(&router, "GET", "/", None, "", false).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body = axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("login-form"));
+            assert_eq!(
+                call(&router, "GET", "/assets/login.js", None, "", false)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                call(&router, "GET", "/api/video", None, "", false)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                call(
+                    &router,
+                    "POST",
+                    "/api/security/login",
+                    None,
+                    r#"{"username":"admin","password":"old-password"}"#,
+                    false
+                )
+                .await
+                .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                sign_in(&router, "wrong-password").await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                sign_in(&router, "old-password").await.status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            tokio::time::sleep(Duration::from_millis(2100)).await;
+            let first = sign_in(&router, "old-password").await;
+            assert_eq!(first.status(), StatusCode::OK);
+            assert!(
+                first.headers()[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .contains("; Secure")
+            );
+            let first = cookie_value(&first);
+            let second = cookie_value(&sign_in(&router, "old-password").await);
+            assert_ne!(first, second);
+            assert_eq!(
+                call(&router, "GET", "/api/video", Some(&first), "", false)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                call(
+                    &router,
+                    "POST",
+                    "/api/settings/save",
+                    Some(&first),
+                    "null",
+                    false
+                )
+                .await
+                .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                call(
+                    &router,
+                    "POST",
+                    "/api/security/logout",
+                    Some(&first),
+                    "",
+                    false
+                )
+                .await
+                .status(),
+                StatusCode::FORBIDDEN
+            );
+            let logout = call(
+                &router,
+                "POST",
+                "/api/security/logout",
+                Some(&first),
+                "",
+                true,
+            )
+            .await;
+            assert_eq!(logout.status(), StatusCode::OK);
+            assert!(
+                logout.headers()[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .contains("Max-Age=0")
+            );
+            assert_eq!(
+                call(&router, "GET", "/", Some(&first), "", false)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                call(&router, "GET", "/", Some(&second), "", false)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            let third = cookie_value(&sign_in(&router, "old-password").await);
+            let good =
+                r#"{"current":"old-password","new":"new-password","confirmation":"new-password"}"#;
+            assert_eq!(
+                call(
+                    &router,
+                    "POST",
+                    "/api/security/password",
+                    Some(&second),
+                    good,
+                    false
+                )
+                .await
+                .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                call(
+                    &router,
+                    "POST",
+                    "/api/security/password",
+                    Some(&second),
+                    good,
+                    true
+                )
+                .await
+                .status(),
+                StatusCode::OK
+            );
+            for id in [&second, &third] {
+                assert_eq!(
+                    call(&router, "GET", "/api/video", Some(id), "", false)
+                        .await
+                        .status(),
+                    StatusCode::UNAUTHORIZED
+                );
+            }
+            let restored = test_router(dir.path(), true, true);
+            assert_eq!(
+                call(&restored, "GET", "/", Some(&third), "", false)
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                sign_in(&restored, "old-password").await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+            tokio::time::sleep(Duration::from_millis(2100)).await;
+            assert_eq!(
+                sign_in(&restored, "new-password").await.status(),
+                StatusCode::OK
+            );
+            let local = test_router(dir.path(), false, false);
+            assert_eq!(
+                call(&local, "GET", "/", None, "", false).await.status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                sign_in(&local, "new-password").await.status(),
+                StatusCode::FORBIDDEN
+            );
+        });
     }
 
     // Supply a local test certificate, its key and the CA PEM. No camera is used.
@@ -436,15 +825,6 @@ mod auth_tests {
         let key = std::env::var_os("ZWO_TLS_TEST_KEY").expect("test key");
         let ca = std::env::var_os("ZWO_TLS_TEST_CA").expect("test CA");
         let dir = tempfile::tempdir().unwrap();
-        let auth = Some(Arc::new(tokio::sync::Mutex::new(
-            AuthStore::load(
-                dir.path().join("auth.phc"),
-                false,
-                Some("test-password".into()),
-            )
-            .unwrap()
-            .unwrap(),
-        )));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -458,35 +838,39 @@ mod auth_tests {
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (stop, shutdown) = oneshot::channel();
-        let router = Router::new()
-            .route("/", get(|| async { "OK" }))
-            .layer(middleware::from_fn_with_state(auth, authorize));
+        let router = test_router(dir.path(), true, true);
         let worker = thread::spawn(move || {
             runtime
                 .block_on(serve_router(listener, router, Some(tls), shutdown))
                 .unwrap()
         });
-        let url = format!("https://localhost:{port}/");
-        let check = |password: Option<&str>| {
-            let mut cmd = std::process::Command::new("curl");
-            cmd.args([
-                "--noproxy",
-                "*",
-                "--silent",
-                "--show-error",
-                "--max-time",
-                "10",
-                "--output",
-                "/dev/null",
-                "--write-out",
-                "%{http_code}",
-                "--cacert",
-            ])
-            .arg(&ca);
-            if let Some(password) = password {
-                cmd.arg("--user").arg(format!("admin:{password}"));
-            }
-            let output = cmd.arg(&url).output().unwrap();
+        let url = format!("https://localhost:{port}");
+        let jar = dir.path().join("cookies.txt");
+        let check = |path: &str, extra: &[&str]| {
+            let output = std::process::Command::new("curl")
+                .args([
+                    "--disable",
+                    "--noproxy",
+                    "*",
+                    "--silent",
+                    "--show-error",
+                    "--max-time",
+                    "10",
+                    "--output",
+                    "/dev/null",
+                    "--write-out",
+                    "%{http_code}",
+                    "--cacert",
+                ])
+                .arg(&ca)
+                .arg("--cookie-jar")
+                .arg(&jar)
+                .arg("--cookie")
+                .arg(&jar)
+                .args(extra)
+                .arg(format!("{url}{path}"))
+                .output()
+                .unwrap();
             assert!(
                 output.status.success(),
                 "{}",
@@ -494,57 +878,32 @@ mod auth_tests {
             );
             String::from_utf8(output.stdout).unwrap()
         };
-        assert_eq!(check(None), "401");
-        assert_eq!(check(Some("test-password")), "200");
+        assert_eq!(check("/", &[]), "401");
+        assert_eq!(
+            check(
+                "/api/security/login",
+                &[
+                    "-H",
+                    "X-ZWO-Request: 1",
+                    "-H",
+                    "Content-Type: application/json",
+                    "--data",
+                    r#"{"username":"admin","password":"old-password"}"#
+                ]
+            ),
+            "200"
+        );
+        assert_eq!(check("/", &[]), "200");
+        assert_eq!(
+            check(
+                "/api/security/logout",
+                &["-X", "POST", "-H", "X-ZWO-Request: 1"]
+            ),
+            "200"
+        );
+        assert_eq!(check("/", &[]), "401");
         stop.send(()).unwrap();
         worker.join().unwrap();
-    }
-
-    #[test]
-    fn password_change_http_without_camera() {
-        use axum::{body::Body, http::Request};
-        use tower::ServiceExt;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("auth.phc");
-            let auth = Some(Arc::new(tokio::sync::Mutex::new(AuthStore::load(path.clone(), false, Some("old-password".into())).unwrap().unwrap())));
-            let (sender, _receiver) = mpsc::channel(1);
-            let video = Arc::new(Mutex::new(VideoState {
-                path: dir.path().join("video.toml"), active: VideoConfig { width:1920, height:1080, fps:5, bitrate_kbps:4000, encoder:"libx264".into() },
-                saved:None, max_width:None, max_height:None, frames:0, measured_fps:None, encoders:vec![], fallback_from:None, restart_pending:None, restarting:false, restart_error:None, generation:0,
-            }));
-            let router = Router::new().route("/", get(|| async { "OK" }))
-                .route("/api/security/password", post(change_password))
-                .layer(middleware::from_fn_with_state(auth.clone(), authorize))
-                .with_state(HttpState { sender, video, network:NetworkConfig::default(), auth });
-            let make_request = |method: &str, url: &str, password: Option<&str>, body: &'static str, custom: bool| {
-                let mut builder = Request::builder().method(method).uri(url).header(header::CONTENT_TYPE, "application/json");
-                if let Some(password) = password { builder = builder.header(header::AUTHORIZATION, format!("Basic {}", STANDARD.encode(format!("admin:{password}")))); }
-                if custom { builder = builder.header("x-zwo-password-change", "1"); }
-                builder.body(Body::from(body)).unwrap()
-            };
-            let good = r#"{"current":"old-password","new":"new-password","confirmation":"new-password"}"#;
-            let wrong = r#"{"current":"wrong-password","new":"new-password","confirmation":"new-password"}"#;
-            for (method, url, password, body, custom, expected) in [
-                ("GET", "/", None, "", false, StatusCode::UNAUTHORIZED),
-                ("GET", "/", Some("old-password"), "", false, StatusCode::OK),
-                ("POST", "/api/security/password", Some("old-password"), good, false, StatusCode::FORBIDDEN),
-                ("POST", "/api/security/password", Some("old-password"), wrong, true, StatusCode::BAD_REQUEST),
-                ("POST", "/api/security/password", Some("old-password"), good, true, StatusCode::OK),
-                ("GET", "/", Some("old-password"), "", false, StatusCode::UNAUTHORIZED),
-                ("GET", "/", Some("new-password"), "", false, StatusCode::OK),
-            ] {
-                let response = router.clone().oneshot(make_request(method, url, password, body, custom)).await.unwrap();
-                assert_eq!(response.status(), expected, "{method} {url}");
-            }
-            let restored = AuthStore::load(path, false, Some("old-password".into())).unwrap().unwrap();
-            assert!(restored.verify(b"new-password"));
-            assert!(!restored.verify(b"old-password"));
-        });
     }
 }
 
@@ -631,28 +990,14 @@ impl WebServer {
         };
         let (sender, receiver) = mpsc::channel(16);
         let (shutdown, shutdown_rx) = oneshot::channel();
-        let auth = credentials.map(|store| Arc::new(tokio::sync::Mutex::new(store)));
-        let router = Router::new()
-            .route("/", get(index))
-            .route("/assets/style.css", get(stylesheet))
-            .route("/assets/app.js", get(javascript))
-            .route("/assets/locales.json", get(locales))
-            .route("/api/controls", get(list))
-            .route("/api/control", post(update))
-            .route("/api/settings/save", post(save))
-            .route("/api/video", get(video_state).post(save_video))
-            .route("/api/video/restart", post(restart_video))
-            .route(
-                "/api/security/password",
-                post(change_password).layer(axum::extract::DefaultBodyLimit::max(4096)),
-            )
-            .layer(middleware::from_fn_with_state(auth.clone(), authorize))
-            .with_state(HttpState {
-                sender,
-                video: Arc::clone(&video),
-                network,
-                auth,
-            });
+        let auth =
+            credentials.map(|store| Arc::new(tokio::sync::Mutex::new(SessionAuth::new(store))));
+        let router = control_router(HttpState {
+            sender,
+            video: Arc::clone(&video),
+            network,
+            auth,
+        });
         let worker = thread::Builder::new()
             .name("zwo-web".into())
             .spawn(move || {

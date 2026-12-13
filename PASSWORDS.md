@@ -1,6 +1,6 @@
 # Web password management
 
-The web control panel keeps HTTP Basic authentication with username `admin`.
+The web control panel uses server-side sessions with username `admin`.
 The password is stored as a salted Argon2id PHC hash in `auth.phc`, next to
 `video.toml`, unless `ZWO_AUTH_CONFIG` selects another path. On Unix, new files
 are mode 0600. Keep this file private and out of Git and release archives.
@@ -28,13 +28,33 @@ Open Security in the authenticated web panel. Enter the current password and
 confirm the new one. The new password must be different and contain 8–128
 printable ASCII characters without spaces. The server verifies the old password,
 then atomically replaces the hash file before updating in-memory authentication.
-The video acquisition and MediaMTX processes are not restarted. The browser
-must reconnect with the new credentials; the old password no longer works.
+The video acquisition and MediaMTX processes are not restarted. All existing sessions are invalidated immediately and the browser returns to
+the sign-in page. The old password no longer works.
 
-Argon2 verification runs on a blocking worker, not the SDK thread. Failed Basic
-credentials are serialized and delayed; this is a basic mitigation, not a
-complete defense against denial of service or distributed guessing. Measure
-CPU usage on the target Raspberry Pi before release.
+## Sessions and sign-out
+
+The sign-in page is returned as HTTP 401 when no valid session exists, without
+a `WWW-Authenticate` challenge. The unauthenticated 401 response is deliberately
+retained for the existing installer/updater and rollback health checks. The
+control APIs return 401 without a session. HTTP Basic clients must migrate to
+`POST /api/security/login` with JSON `username` and `password`, and retain the
+returned cookie. All state-changing requests require `X-ZWO-Request: 1`;
+password changes additionally require `X-ZWO-Password-Change: 1`. No CORS
+permissions are granted to other origins.
+
+Sessions use 256-bit random tokens, live only in server memory, and expire after
+12 hours (absolute lifetime, not extended by polling). The cookie is host-only,
+HttpOnly, SameSite=Strict, and Secure when native HTTPS is enabled. Up to 32
+sessions are retained; signing in beyond that limit evicts the oldest session.
+Signing out revokes the current token on the server; changing the password or
+restarting the service revokes all sessions. The separately served media paths
+remain anonymous and are unaffected by sign-out.
+
+Argon2 verification runs on a blocking worker, not the SDK thread. Only one
+login can verify credentials at a time; failed attempts trigger a global
+two-second cooldown. This is a basic mitigation, not a complete defense against
+denial of service or distributed guessing. Measure performance on the Pi before
+release. Existing password hash files and offline recovery are unchanged.
 
 ## Local recovery (service stopped)
 
@@ -53,7 +73,7 @@ Do not reset while a server using the same credentials file is running.
 
 ## Transport security
 
-HTTP Basic credentials can be read on an untrusted network unless TLS is used.
+Credentials and session cookies can be read on an untrusted network unless TLS is used.
 Configure the optional native TLS mode as documented in TLS.md. The separately
 served RTSP, HLS and WebRTC video paths are not protected by this web password.
 RTSP remains unencrypted. Do not expose these ports to the Internet.

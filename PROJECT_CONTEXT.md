@@ -66,3 +66,23 @@ Documents déjà suivis : ARCHITECTURE.md, LOGGING.md, PASSWORDS.md, PORTABLE.md
 3. Actualiser ce fichier après chaque jalon, avant toute opération interrompant un test et avant chaque changement de conversation. Le versionner dans GitHub.
 4. Ne jamais imposer un nouveau test déjà validé sans raison technique. Respecter les deux plateformes ARM64.
 5. En cas de divergence, le dépôt et les résultats des commandes font foi. Ce fichier est une synthèse de travail, non une preuve exhaustive des tests.
+
+## Validation complémentaire du 13 décembre 2026
+
+- Test continu sous HTTPS : 25 h 21 min 14 s.
+- Commit logiciel déployé : 1712865.
+- NRestarts=0.
+- Les trois processus initiaux sont toujours actifs.
+- CPU moyen : Rust 17,8 %, MediaMTX 1,2 %, FFmpeg 8,6 %.
+- RSS : 47544, 55316 et 75068 Kio.
+- RAM système utilisée : 361 Mio.
+- RAM disponible : 3,4 Gio.
+- Swap utilisé : 0.
+- Température CPU : 45,2 °C.
+- Throttling : 0x0.
+- Journal systemd warning et supérieur : aucune entrée.
+- Aucune dérive mémoire significative observable.
+- Les pertes éventuelles de frames n'ont pas été mesurées
+  en continu.
+- Endurance 24 h validée. Aucun nouveau test imposé.
+- Poursuivre immédiatement la validation fonctionnelle RC1.

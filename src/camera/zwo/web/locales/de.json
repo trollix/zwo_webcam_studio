@@ -68,7 +68,7 @@
   "securityDisabled": "Die Authentifizierung ist auf localhost deaktiviert. Verwende den lokalen Befehl reset-password, um ein Kennwort einzurichten.",
   "securityForbidden": "Anfrage abgelehnt.",
   "securityHint": "Ändere das Administratorkennwort. Der Videostream läuft weiter.",
-  "securityHttp": "HTTP Basic verschlüsselt keine Zugangsdaten. Verwende ein vertrauenswürdiges Netzwerk oder einen HTTPS-Reverse-Proxy. Videostreams sind nicht durch dieses Kennwort geschützt.",
+  "securityHttp": "HTTP verschlüsselt weder Zugangsdaten noch Sitzungscookies. Verwende ein vertrauenswürdiges Netzwerk oder natives HTTPS. Videostreams sind nicht durch dieses Kennwort geschützt.",
   "securityHttps": "HTTPS verschlüsselt Zugangsdaten und Videotransport im Browser. Videostreams sind nicht durch dieses Kennwort geschützt. RTSP bleibt unverschlüsselt.",
   "securityInvalidPassword": "8–128 druckbare ASCII-Zeichen ohne Leerzeichen eingeben.",
   "securityMismatch": "Die neuen Kennwörter stimmen nicht überein.",
@@ -92,5 +92,16 @@
   "videoReady": "Bereit zum Testen oder Speichern der Einstellungen.",
   "videoSaved": "Videoeinstellungen für den nächsten Start gespeichert.",
   "videoSettings": "Videoeinstellungen",
-  "width": "Breite (px)"
+  "width": "Breite (px)",
+  "loginTitle": "Anmelden",
+  "loginHint": "Melde dich an, um deine Kamera zu steuern.",
+  "loginPassword": "Kennwort",
+  "loginSubmit": "Anmelden",
+  "loginWorking": "Anmeldung läuft…",
+  "loginInvalid": "Benutzername oder Kennwort falsch.",
+  "loginRetry": "Zu viele Versuche oder Anmeldung beschäftigt. Versuche es in einigen Sekunden erneut.",
+  "loginUnavailable": "Anmeldung nicht verfügbar. Versuche es erneut.",
+  "loginRequired": "Sitzung abgelaufen oder abgemeldet. Melde dich erneut an.",
+  "logout": "Abmelden",
+  "logoutFailed": "Abmeldung fehlgeschlagen. Versuche es erneut."
 }

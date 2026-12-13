@@ -50,7 +50,15 @@ function create(c){
 function render(data){lastData=data;for(const c of data){let row=rows.get(c.name);if(!row)row=create(c);sync(row,c);}}
 function localize(){document.documentElement.lang=lang;$('language').value=lang;$('language').setAttribute('aria-label',t('languageSelector'));for(const el of document.querySelectorAll('[data-t]'))el.textContent=t(el.dataset.t);$('protocol').setAttribute('aria-label',t('protocol'));$('preview').title=t('video');showStatus();showConnection();render(lastData);renderVideo();renderSecurity();}
 $('language').onchange=()=>{lang=selectLanguage($('language').value)??'en';try{localStorage.setItem('zwo-language',lang);}catch{}localize();};
-async function api(url,options){if(securityChanged)throw Error(t('securityChanged'));const response=await fetch(url,{cache:'no-store',...options});if(!response.ok){let detail;try{detail=(await response.json()).error;}catch{}throw Error(detail||'HTTP '+response.status);}return response.json();}
+function returnToLogin(){securityChanged=true;$('preview').src='about:blank';location.replace('/');}
+async function api(url,options){
+ if(securityChanged)throw Error(t('loginRequired'));
+ const headers=new Headers(options?.headers);headers.set('X-ZWO-Request','1');
+ const response=await fetch(url,{cache:'no-store',...options,headers,credentials:'same-origin'});
+ if(response.status===401){returnToLogin();throw Error(t('loginRequired'));}
+ if(!response.ok){let detail;try{detail=(await response.json()).error;}catch{}throw Error(detail||'HTTP '+response.status);}
+ return response.json();
+}
 async function refresh(){if(busy||securityBusy||securityChanged||videoData?.restarting)return;busy=true;try{render(await api('/api/controls'));connection='connected';showConnection();if(!message.error&&message.key!=='saved'&&message.key!=='changed')status('updated');}catch(e){connection='disconnected';showConnection();status(e.message,true,'',true);}finally{busy=false;}}
 $('save').onclick=async()=>{if(busy)return;busy=true;$('save').disabled=true;try{render(await api('/api/settings/save',{method:'POST',headers:{'Content-Type':'application/json'},body:'null'}));status('saved');}catch(e){status(e.message,true,'',true);}finally{$('save').disabled=false;busy=false;}};
 let videoData=null, videoInitialized=false, videoBusy=false, videoMessage='', videoError=false, videoMessageRaw=false, videoEpoch=0, videoPolling=false;
@@ -135,6 +143,8 @@ $('refresh').onclick=()=>{status('refreshing');refresh();refreshVideo();};
 let securityBusy=false,securityChanged=false,securityMessage='',securityError=false;
 const securityEnabled=document.body.dataset.authEnabled==='true';
 function renderSecurity(){
+ $('logout').hidden=!securityEnabled;
+ $('logout').disabled=securityBusy||securityChanged;
  $('security-form').hidden=!securityEnabled||securityChanged;
  $('security-disabled').hidden=securityEnabled;
  $('security-submit').disabled=securityBusy||securityChanged;
@@ -143,6 +153,13 @@ function renderSecurity(){
  $('security-status').classList.toggle('error',securityError);
 }
 $('security-reconnect').onclick=()=>location.reload();
+$('logout').onclick=async()=>{
+ if(securityBusy||securityChanged)return;
+ securityBusy=true;renderSecurity();
+ try{await api('/api/security/logout',{method:'POST'});returnToLogin();}
+ catch(error){if(!securityChanged){securityMessage='logoutFailed';securityError=true;status('logoutFailed',true);}}
+ finally{securityBusy=false;renderSecurity();}
+};
 $('security-form').onsubmit=async event=>{
  event.preventDefault();if(!securityEnabled||securityBusy||securityChanged)return;
  const current=$('security-current').value,newPassword=$('security-new').value,confirmation=$('security-confirm').value;
@@ -153,7 +170,7 @@ $('security-form').onsubmit=async event=>{
  securityBusy=true;securityMessage='securitySaving';securityError=false;renderSecurity();
  try{
    await api('/api/security/password',{method:'POST',headers:{'Content-Type':'application/json','X-ZWO-Password-Change':'1'},body:JSON.stringify({current,new:newPassword,confirmation})});
-   securityChanged=true;securityMessage='securityChanged';$('security-form').reset();
+   $('security-form').reset();returnToLogin();
  }catch(error){securityError=true;securityMessage=Object.hasOwn(words.en??{},error.message)?error.message:'securitySaveFailed';}
  finally{securityBusy=false;renderSecurity();}
 };
@@ -161,4 +178,5 @@ async function start(){
  try{await loadLocales();localize();preview();refresh();refreshVideo();setInterval(refresh,3000);setInterval(refreshVideo,3000);}
  catch(error){$('connection').textContent='Unable to load interface: '+error.message;}
 }
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
 start();

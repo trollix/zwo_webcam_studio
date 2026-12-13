@@ -89,6 +89,8 @@ probe_status() {
   # --disable must be first: never accept a curlrc that turns off verification.
   curl --disable "${probe_args[@]}" "$probe_url"
 }
+# Both legacy Basic and session-based builds return 401 to a fresh unauthenticated
+# request to /. No redirect following or cookie is used for this health probe.
 # Check the currently running endpoint before stopping it. Never fall back to HTTP
 # if HTTPS was configured; a wrong CA/name must not cause a service outage.
 current_status=$(probe_status) || fail 'Current web probe failed; check protocol, certificate trust/name and port before upgrading.'

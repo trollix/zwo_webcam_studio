@@ -68,7 +68,7 @@
   "securityDisabled": "Authentication is disabled on localhost. Use the local reset-password command to initialize a password.",
   "securityForbidden": "Request rejected.",
   "securityHint": "Change the administrator password. The video stream will keep running.",
-  "securityHttp": "HTTP Basic is not encrypted. Use a trusted network or an HTTPS reverse proxy. Video streams are not protected by this password.",
+  "securityHttp": "HTTP does not encrypt credentials or session cookies. Use a trusted network or configure native HTTPS. Video streams are not protected by this password.",
   "securityHttps": "HTTPS protects web credentials and browser video transport. Video streams are not protected by this password. RTSP is unencrypted.",
   "securityInvalidPassword": "Enter 8–128 printable ASCII characters without spaces.",
   "securityMismatch": "The new passwords do not match.",
@@ -92,5 +92,16 @@
   "videoReady": "Ready to test or save settings.",
   "videoSaved": "Video settings saved for the next restart.",
   "videoSettings": "Video settings",
-  "width": "Width (px)"
+  "width": "Width (px)",
+  "loginTitle": "Sign in",
+  "loginHint": "Sign in to control your camera.",
+  "loginPassword": "Password",
+  "loginSubmit": "Sign in",
+  "loginWorking": "Signing in…",
+  "loginInvalid": "Incorrect username or password.",
+  "loginRetry": "Too many attempts or authentication busy. Try again in a few seconds.",
+  "loginUnavailable": "Sign-in unavailable. Try again.",
+  "loginRequired": "Session expired or signed out. Sign in again.",
+  "logout": "Sign out",
+  "logoutFailed": "Sign-out failed. Try again."
 }

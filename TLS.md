@@ -49,7 +49,7 @@ ZWO_TLS_TEST_CA="$TLS_TEST/ca/rootCA.pem" \
 ```
 
 This test exercises HTTPS using the actual server helper, with a temporary
-Argon2id credential and HTTP status checks (401 and 200). It does not test
+Argon2id credential and HTTP status checks (401, session login, 200, logout, 401). It does not test
 MediaMTX or a physical camera. The CA and key are for this test only.
 
 ## Production deployment
@@ -57,7 +57,10 @@ MediaMTX or a physical camera. The CA and key are for this test only.
 First validate the updated app with the existing HTTP configuration, including
 password migration and video. The Linux updater now supports both HTTP and HTTPS. It checks the current
 web endpoint before stopping the service, then verifies it again after the
-update (401 without credentials, Argon2id file, and a readable RTSP frame).
+update (401 without a session, Argon2id file, and a readable RTSP frame).
+The session sign-in page deliberately returns 401 without a Basic challenge,
+so this existing check also works when upgrading or rolling back to a Basic
+authentication build. The probe does not test interactive login.
 It does not bypass TLS verification or fall back from HTTPS to HTTP.
 
 For HTTPS, the probe connects to loopback while validating the certificate

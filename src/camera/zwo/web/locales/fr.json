@@ -68,7 +68,7 @@
   "securityDisabled": "Authentification désactivée sur localhost. Utilise la commande locale reset-password pour initialiser un mot de passe.",
   "securityForbidden": "Requête refusée.",
   "securityHint": "Modifie le mot de passe administrateur. Le flux vidéo continue de fonctionner.",
-  "securityHttp": "HTTP Basic ne chiffre pas les identifiants. Utilise un réseau de confiance ou un proxy inverse HTTPS. Les flux vidéo ne sont pas protégés par ce mot de passe.",
+  "securityHttp": "HTTP ne chiffre pas les identifiants ni les cookies de session. Utilise un réseau de confiance ou configure HTTPS natif. Les flux vidéo ne sont pas protégés par ce mot de passe.",
   "securityHttps": "HTTPS chiffre les identifiants et le transport vidéo dans le navigateur. Les flux vidéo ne sont pas protégés par ce mot de passe. RTSP reste non chiffré.",
   "securityInvalidPassword": "Saisis entre 8 et 128 caractères ASCII imprimables, sans espace.",
   "securityMismatch": "Les nouveaux mots de passe ne correspondent pas.",
@@ -92,5 +92,16 @@
   "videoReady": "Prêt à tester ou à enregistrer les réglages.",
   "videoSaved": "Configuration vidéo enregistrée pour le prochain démarrage.",
   "videoSettings": "Configuration vidéo",
-  "width": "Largeur (px)"
+  "width": "Largeur (px)",
+  "loginTitle": "Connexion",
+  "loginHint": "Connecte-toi pour piloter ta caméra.",
+  "loginPassword": "Mot de passe",
+  "loginSubmit": "Se connecter",
+  "loginWorking": "Connexion en cours…",
+  "loginInvalid": "Identifiant ou mot de passe incorrect.",
+  "loginRetry": "Trop de tentatives ou authentification occupée. Réessaie dans quelques secondes.",
+  "loginUnavailable": "Connexion indisponible. Réessaie.",
+  "loginRequired": "Session expirée ou déconnectée. Reconnecte-toi.",
+  "logout": "Déconnexion",
+  "logoutFailed": "Échec de la déconnexion. Réessaie."
 }
