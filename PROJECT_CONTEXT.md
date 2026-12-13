@@ -86,3 +86,26 @@ Documents déjà suivis : ARCHITECTURE.md, LOGGING.md, PASSWORDS.md, PORTABLE.md
   en continu.
 - Endurance 24 h validée. Aucun nouveau test imposé.
 - Poursuivre immédiatement la validation fonctionnelle RC1.
+
+## 2026-12-13 - Authentication and HTTPS validation
+
+- Session authentication deployed on Raspberry Pi 4.
+- Authentication commit: 4cebb7e.
+- All 23 automated tests passed, including explicit TLS test.
+- GitHub Actions passed on macOS and Linux ARM64.
+- Browser login, logout and password change validated.
+- Password visibility toggles implemented and validated.
+- Existing Argon2id password storage preserved.
+- HTTPS certificate signed by a local mkcert CA.
+- TLS verification successful on ports 8080, 8888 and 8889.
+- HLS and WebRTC validated.
+- Chrome trusts the local CA.
+- Firefox may require explicit CA import.
+- Future upgrades must use:
+  --tls-name pi-zwo.local
+  --tls-ca /etc/zwo-camera-studio/tls/rootCA.pem
+- The CA private key must never leave the Mac.
+- Direct MediaMTX streams remain unauthenticated.
+- Real rollback validation remains pending.
+- No additional endurance test required for the UI-only fix.
+
