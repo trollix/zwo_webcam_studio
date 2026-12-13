@@ -323,7 +323,11 @@ fn csrf(headers: &axum::http::HeaderMap) -> bool {
     headers.get("x-zwo-request").and_then(|h| h.to_str().ok()) == Some("1")
 }
 
-async fn authorize(State(auth): State<AuthState>, request: HttpRequest, next: Next) -> Response {
+async fn authorize(
+    State((auth, secure)): State<(AuthState, bool)>,
+    request: HttpRequest,
+    next: Next,
+) -> Response {
     let method = request.method();
     let path = request.uri().path();
     let read = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
@@ -339,7 +343,7 @@ async fn authorize(State(auth): State<AuthState>, request: HttpRequest, next: Ne
         let authorized = if public {
             true
         } else if let Some(auth) = auth {
-            if let Some(token) = session::token(request.headers()) {
+            if let Some(token) = session::token(request.headers(), secure) {
                 auth.lock().await.contains(&token)
             } else {
                 false
@@ -398,7 +402,7 @@ async fn login(
     if auth.rate_limited() {
         return Err(api_error(StatusCode::TOO_MANY_REQUESTS, "loginRetry"));
     }
-    let previous = session::token(&headers);
+    let previous = session::token(&headers, state.network.tls_enabled());
     let result = tokio::task::spawn_blocking(move || {
         let valid = auth.store.verify(login.password.as_bytes());
         if !valid || login.username != "admin" {
@@ -426,7 +430,10 @@ async fn login(
 }
 
 async fn logout(State(state): State<HttpState>, headers: axum::http::HeaderMap) -> Response {
-    if let (Some(auth), Some(token)) = (state.auth, session::token(&headers)) {
+    if let (Some(auth), Some(token)) = (
+        state.auth,
+        session::token(&headers, state.network.tls_enabled()),
+    ) {
         auth.lock().await.revoke(&token);
     }
     (
@@ -463,7 +470,7 @@ async fn change_password(
         .auth
         .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "securityDisabled"))?;
     let mut auth = auth.lock_owned().await;
-    let token = session::token(&headers)
+    let token = session::token(&headers, state.network.tls_enabled())
         .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "loginRequired"))?;
     if !auth.contains(&token) {
         return Err(api_error(StatusCode::UNAUTHORIZED, "loginRequired"));
@@ -528,7 +535,7 @@ fn control_router(state: HttpState) -> Router {
             post(change_password).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .layer(middleware::from_fn_with_state(
-            state.auth.clone(),
+            (state.auth.clone(), state.network.tls_enabled()),
             authorize,
         ))
         .with_state(state)

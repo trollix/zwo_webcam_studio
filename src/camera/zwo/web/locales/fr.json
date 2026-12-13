@@ -104,6 +104,7 @@
   "loginWorking": "Connexion en cours…",
   "loginInvalid": "Identifiant ou mot de passe incorrect.",
   "loginRetry": "Trop de tentatives ou authentification occupée. Réessaie dans quelques secondes.",
+  "loginSessionBlocked": "Connexion acceptée, mais la session est indisponible. Vérifie que le navigateur autorise les cookies de ce site.",
   "loginUnavailable": "Connexion indisponible. Réessaie.",
   "loginRequired": "Session expirée ou déconnectée. Reconnecte-toi.",
   "logout": "Déconnexion",

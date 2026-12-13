@@ -104,6 +104,7 @@
   "loginWorking": "Anmeldung läuft…",
   "loginInvalid": "Benutzername oder Kennwort falsch.",
   "loginRetry": "Zu viele Versuche oder Anmeldung beschäftigt. Versuche es in einigen Sekunden erneut.",
+  "loginSessionBlocked": "Anmeldung akzeptiert, aber die Sitzung ist nicht verfügbar. Prüfe, ob der Browser Cookies für diese Website erlaubt.",
   "loginUnavailable": "Anmeldung nicht verfügbar. Versuche es erneut.",
   "loginRequired": "Sitzung abgelaufen oder abgemeldet. Melde dich erneut an.",
   "logout": "Abmelden",

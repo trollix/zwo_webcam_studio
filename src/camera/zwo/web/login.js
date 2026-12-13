@@ -52,7 +52,12 @@ $('login-form').onsubmit=async event=>{
    headers:{'Content-Type':'application/json','X-ZWO-Request':'1'},
    body:JSON.stringify({username:$('login-username').value,password:$('login-password').value})
   });
-  if(response.ok){$('login-password').value='';location.replace('/');return;}
+  if(response.ok){
+   $('login-password').value='';
+   const check=await fetch('/',{cache:'no-store',credentials:'same-origin'});
+   if(check.ok){location.replace('/');return;}
+   message=check.status===401?'loginSessionBlocked':'loginUnavailable';
+  }else
   message=response.status===401?'loginInvalid':response.status===429?'loginRetry':'loginUnavailable';
  }catch{message='loginUnavailable';}
  $('login-password').value='';busy=false;render();$('login-password').focus();

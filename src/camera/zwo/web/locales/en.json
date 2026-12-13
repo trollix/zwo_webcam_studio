@@ -104,6 +104,7 @@
   "loginWorking": "Signing in…",
   "loginInvalid": "Incorrect username or password.",
   "loginRetry": "Too many attempts or authentication busy. Try again in a few seconds.",
+  "loginSessionBlocked": "Sign-in accepted, but the session is unavailable. Check that the browser allows cookies for this site.",
   "loginUnavailable": "Sign-in unavailable. Try again.",
   "loginRequired": "Session expired or signed out. Sign in again.",
   "logout": "Sign out",

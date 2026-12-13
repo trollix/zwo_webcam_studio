@@ -12,7 +12,12 @@ use std::{
 pub(super) type AuthState = Option<Arc<tokio::sync::Mutex<SessionAuth>>>;
 const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_SESSIONS: usize = 32;
-const COOKIE: &str = "zwo_session";
+const HTTP_COOKIE: &str = "zwo_session_http";
+const HTTPS_COOKIE: &str = "__Host-zwo_session";
+
+fn cookie_name(secure: bool) -> &'static str {
+    if secure { HTTPS_COOKIE } else { HTTP_COOKIE }
+}
 
 pub(super) struct SessionAuth {
     pub(super) store: AuthStore,
@@ -65,14 +70,14 @@ impl SessionAuth {
     }
 }
 
-pub(super) fn token(headers: &HeaderMap) -> Option<String> {
+pub(super) fn token(headers: &HeaderMap, secure: bool) -> Option<String> {
     let mut found = None;
     for value in headers.get_all(header::COOKIE).iter() {
         for pair in value.to_str().ok()?.split(';') {
             let Some((name, value)) = pair.trim().split_once('=') else {
                 continue;
             };
-            if name == COOKIE {
+            if name == cookie_name(secure) {
                 if found.is_some()
                     || value.len() != 43
                     || !value
@@ -89,12 +94,13 @@ pub(super) fn token(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(super) fn cookie(token: Option<&str>, secure: bool) -> HeaderValue {
+    let name = cookie_name(secure);
     let secure = if secure { "; Secure" } else { "" };
     let value = match token {
         Some(token) => {
-            format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200{secure}")
+            format!("{name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200{secure}")
         }
-        None => format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}"),
+        None => format!("{name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}"),
     };
     HeaderValue::from_str(&value).expect("session cookies contain only ASCII")
 }
@@ -135,34 +141,37 @@ mod tests {
     #[test]
     fn cookie_attributes_and_ambiguous_values() {
         let id = "a".repeat(43);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::COOKIE,
-            HeaderValue::from_str(&format!("other=1; {COOKIE}={id}")).unwrap(),
-        );
-        assert_eq!(token(&headers), Some(id.clone()));
-        headers.append(
-            header::COOKIE,
-            HeaderValue::from_str(&format!("{COOKIE}={id}")).unwrap(),
-        );
-        assert!(token(&headers).is_none());
-        let value = cookie(Some(&id), true);
-        let value = value.to_str().unwrap();
-        for attr in [
-            "HttpOnly",
-            "SameSite=Strict",
-            "Secure",
-            "Max-Age=43200",
-            "Path=/",
-        ] {
-            assert!(value.contains(attr));
+        for secure in [false, true] {
+            let name = cookie_name(secure);
+            let other = cookie_name(!secure);
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::COOKIE,
+                HeaderValue::from_str(&format!("zwo_session={id}; {other}={id}")).unwrap(),
+            );
+            assert!(token(&headers, secure).is_none());
+            headers.append(
+                header::COOKIE,
+                HeaderValue::from_str(&format!("{name}={id}")).unwrap(),
+            );
+            assert_eq!(token(&headers, secure), Some(id.clone()));
+            headers.append(
+                header::COOKIE,
+                HeaderValue::from_str(&format!("{name}={id}")).unwrap(),
+            );
+            assert!(token(&headers, secure).is_none());
+            let value = cookie(Some(&id), secure);
+            let value = value.to_str().unwrap();
+            assert!(value.starts_with(&format!("{name}=")));
+            for attr in ["HttpOnly", "SameSite=Strict", "Max-Age=43200", "Path=/"] {
+                assert!(value.contains(attr));
+            }
+            assert_eq!(value.contains("; Secure"), secure);
+            assert!(!value.contains("Domain="));
+            let expired = cookie(None, secure);
+            let expired = expired.to_str().unwrap();
+            assert!(expired.starts_with(&format!("{name}=")));
+            assert!(expired.contains("Max-Age=0"));
         }
-        assert!(
-            !cookie(Some(&id), false)
-                .to_str()
-                .unwrap()
-                .contains("Secure")
-        );
-        assert!(cookie(None, true).to_str().unwrap().contains("Max-Age=0"));
     }
 }
