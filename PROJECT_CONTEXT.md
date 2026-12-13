@@ -4,15 +4,15 @@ Dernière mise à jour : 12 décembre 2026 (CET).
 Dépôt de référence : https://github.com/trollix/zwo_webcam_studio
 Branche : `main`. Dernier commit logiciel vérifié : `1712865` (native optional HTTPS support).
 
-## Priorité immédiate — test en cours
-
-**Ne pas redémarrer, mettre à jour ou modifier le Raspberry Pi avant le bilan du test.**
+## Priorité immédiate : endurance clôturée
 
 - Endurance initiale lancée le 11 décembre vers 23:33. À T+9 h 19 : service actif, 0 redémarrage, 158318 images, 5 FPS, RSS ~147,5 Mio, 43,8 °C, throttling 0x0.
-- L'utilisateur rapporte environ 22 h de mobilisation de la caméra avant interruption par les opérations de mise à jour et de redémarrage. Pas de relevé final continu disponible ici ; ne pas assimiler cette durée à 22 h vérifiées sur un même binaire.
-- Nouveau démarrage du service : 12 décembre à 16:56:12 CET. Relevé : NRestarts=0, MemoryCurrent non disponible, RAM système utilisée 371 Mio, disponible 3,3 Gio, swap 0, température 45,7 °C, throttling 0x0.
-- Décision de reprise : ne pas imposer 24 h supplémentaires ; faire un bilan après environ 2 h sous HTTPS (vers 18:56 CET le 12 décembre). Les deux périodes ne constituent pas un test continu de 24 h sur la dernière version.
-- Prochaine action technique : relevés en lecture seule et vérification vidéo/authentification après reboot, sans interrompre le service. Ne pas refaire les validations acquises sans justification.
+- L'utilisateur rapporte environ 22 h de mobilisation avant interruption par les mises à jour et le reboot. Aucun relevé final continu disponible pour cette première phase.
+- Seconde phase sous HTTPS : démarrage le 12 décembre à 16:56:12 CET ; bilan à T+6 h 20 min 42 s. NRestarts=0, journal systemd priorité warning et supérieure depuis le boot : aucune entrée. Caméra opérationnelle selon l'utilisateur après reboot.
+- RAM système : 371 → 331 Mio ; disponible 3,3 → 3,4 Gio ; swap 0 aux deux relevés ; température 45,7 → 43,8 °C ; throttling 0x0 aux deux relevés.
+- RSS finale : Rust 47544 Kio, MediaMTX 59284 Kio, FFmpeg 74980 Kio (somme 177,5 Mio, pages partagées possibles). CPU moyen depuis lancement : 18,7 %, 1,9 %, 8,8 % respectivement. Pas de RSS initiale individuelle comparable pour cette phase.
+- Campagne clôturée le 12 décembre vers 23:17 CET. Environ 28 h cumulées sur deux phases, pas un test continu sur un binaire unique. Pas de preuve formelle d'absence de fuite mémoire ; aucune dérive globale visible.
+- **Ne pas imposer de nouveau test de 24 h. Caméra libérée.** Prochaine action : consulter ROADMAP.md, TLS.md et vérifier la procédure de mise à jour/rollback avant toute opération sur le Pi.
 
 ## État vérifié
 
@@ -23,7 +23,7 @@ Branche : `main`. Dernier commit logiciel vérifié : `1712865` (native optional
 - Authentification et changement de mot de passe via UI validés précédemment ; migration/finalisation rapportée effectuée. Ne jamais enregistrer de mot de passe ou de clé privée ici.
 - HTTPS testé avec `curl --cacert` sur le port 8080 : HTTP/2 401, Basic realm ZWO Camera Studio, cache-control no-store. Certificat et identité IP vérifiés.
 - Firefox : vidéo initialement bloquée par le certificat autosigné ; après acceptation manuelle des exceptions sur 8888 et 8889, vidéo de nouveau visible. Validation individuelle HLS et WebRTC non explicitement confirmée.
-- Reboot effectué ; service redémarré à 16:56:12. Validation navigateur après reboot à confirmer.
+- Reboot effectué ; service redémarré à 16:56:12. Caméra opérationnelle après reboot selon l’utilisateur ; authentification et HLS/WebRTC séparément non explicitement confirmés après reboot.
 
 ## Configuration déployée
 
@@ -49,7 +49,7 @@ ps -eo pid,comm,%cpu,%mem,rss,etime | grep -E 'zwo-camera|mediamtx|ffmpeg'
 journalctl -u zwo-camera-studio -n 40 --no-pager
 ```
 
-## Suite RC1 (après le bilan)
+## Suite RC1 (endurance clôturée)
 
 - Confirmer vidéo HLS et WebRTC séparément et authentification après reboot.
 - Vérifier mise à jour avec TLS actif et rollback selon les scripts et documents existants ; ne pas présumer que ces essais sont déjà réalisés.
