@@ -12,3 +12,7 @@
 /dist/
 
 /auth.phc
+
+# Automatically generated MediaMTX TLS files
+auto.crt
+auto.key
