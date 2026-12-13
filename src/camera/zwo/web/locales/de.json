@@ -61,6 +61,8 @@
   "saveVideo": "Für den nächsten Start speichern",
   "saved": "Kameraeinstellungen gespeichert.",
   "savedVideo": "Für den nächsten Start gespeichert:",
+  "passwordShow": "Passwort anzeigen",
+  "passwordHide": "Passwort ausblenden",
   "securityChange": "Kennwort ändern",
   "securityChanged": "Kennwort geändert. Melde dich mit dem neuen Kennwort erneut an. Der Stream läuft weiter.",
   "securityConfirm": "Neues Kennwort bestätigen",

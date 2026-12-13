@@ -61,6 +61,8 @@
   "saveVideo": "Enregistrer",
   "saved": "Réglages enregistrés.",
   "savedVideo": "Enregistré pour le prochain démarrage :",
+  "passwordShow": "Afficher le mot de passe",
+  "passwordHide": "Masquer le mot de passe",
   "securityChange": "Modifier le mot de passe",
   "securityChanged": "Mot de passe modifié. Reconnecte-toi avec le nouveau mot de passe. Le flux reste actif.",
   "securityConfirm": "Confirmer le nouveau mot de passe",

@@ -61,6 +61,8 @@
   "saveVideo": "Save for next startup",
   "saved": "Camera settings saved.",
   "savedVideo": "Saved for next startup:",
+  "passwordShow": "Show password",
+  "passwordHide": "Hide password",
   "securityChange": "Change password",
   "securityChanged": "Password changed. Reconnect with the new password. The stream is still running.",
   "securityConfirm": "Confirm new password",

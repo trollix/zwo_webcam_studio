@@ -142,7 +142,29 @@ $('video-restart').onclick=()=>sendVideoConfig('/api/video/restart',false);
 $('refresh').onclick=()=>{status('refreshing');refresh();refreshVideo();};
 let securityBusy=false,securityChanged=false,securityMessage='',securityError=false;
 const securityEnabled=document.body.dataset.authEnabled==='true';
+const passwordToggles=[...document.querySelectorAll('.password-toggle')];
+function renderPasswordToggles(){
+ for(const button of passwordToggles){
+  const visible=$(button.getAttribute('aria-controls')).type==='text';
+  const label=t(visible?'passwordHide':'passwordShow')+' : '+t(button.dataset.passwordLabel);
+  button.setAttribute('aria-label',label);button.title=label;
+  button.querySelector('.eye-open').toggleAttribute('hidden',visible);
+  button.querySelector('.eye-closed').toggleAttribute('hidden',!visible);
+  button.classList.toggle('password-visible',visible);
+  button.hidden=false;
+ }
+}
+function maskPasswords(){
+ for(const button of passwordToggles)$(button.getAttribute('aria-controls')).type='password';
+ renderPasswordToggles();
+}
+for(const button of passwordToggles)button.onclick=()=>{
+ const input=$(button.getAttribute('aria-controls'));
+ input.type=input.type==='password'?'text':'password';
+ renderPasswordToggles();
+};
 function renderSecurity(){
+ renderPasswordToggles();
  $('logout').hidden=!securityEnabled;
  $('logout').disabled=securityBusy||securityChanged;
  $('security-form').hidden=!securityEnabled||securityChanged;
@@ -163,6 +185,7 @@ $('logout').onclick=async()=>{
 $('security-form').onsubmit=async event=>{
  event.preventDefault();if(!securityEnabled||securityBusy||securityChanged)return;
  const current=$('security-current').value,newPassword=$('security-new').value,confirmation=$('security-confirm').value;
+ maskPasswords();
  securityError=true;
  if(!/^[!-~]{8,128}$/.test(newPassword)){securityMessage='securityInvalidPassword';renderSecurity();return;}
  if(newPassword!==confirmation){securityMessage='securityMismatch';renderSecurity();return;}
