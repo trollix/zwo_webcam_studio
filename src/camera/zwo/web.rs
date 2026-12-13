@@ -1046,17 +1046,21 @@ impl WebServer {
     }
     pub(super) fn restore(&mut self, lib: &Library, id: c_int, model: String) {
         self.camera_model = Some(model.clone());
-        let Some(profile) = self.profile.clone() else {
-            println!("No saved profile: {}", self.profile_path.display());
-            return;
+        let profile = match self.profile.clone() {
+            Some(profile) if profile.camera_model == model => profile,
+            other => {
+                if let Some(profile) = other {
+                    eprintln!(
+                        "Saved profile is for {}; using startup settings on {model} without overwriting it",
+                        profile.camera_model
+                    );
+                } else {
+                    println!("No saved profile: {}", self.profile_path.display());
+                }
+                self.initialize_controls(lib, id);
+                return;
+            }
         };
-        if profile.camera_model != model {
-            eprintln!(
-                "Saved profile is for {}; skipping restoration on {model}",
-                profile.camera_model
-            );
-            return;
-        }
         let mut settings = profile.controls;
         // Apply automatic exposure ceilings first; enable automatic modes last.
         settings.sort_by_key(|s| {
@@ -1088,6 +1092,62 @@ impl WebServer {
             "Restored {restored} controls from {}",
             self.profile_path.display()
         );
+    }
+
+    // Called on the acquisition thread before the first published frame.
+    // Do not save an implicit profile: the operator must explicitly save settings.
+    fn initialize_controls(&self, lib: &Library, id: c_int) {
+        let fps = match self.video.lock() {
+            Ok(video) => video.active.fps,
+            Err(error) => {
+                eprintln!("Startup settings: video state unavailable: {error}");
+                return;
+            }
+        };
+        let controls = match read_controls(lib, id) {
+            Ok(controls) => controls,
+            Err(error) => {
+                eprintln!("Startup settings: cannot read camera controls: {error}");
+                return;
+            }
+        };
+        let plan = startup_settings(&controls, fps);
+        let mut applied = std::collections::HashSet::new();
+        for setting in plan {
+            if setting.auto {
+                let ceiling = if setting.name == "Gain" {
+                    "AutoExpMaxGain"
+                } else {
+                    "AutoExpMaxExpMS"
+                };
+                if !applied.contains(&setting.name) || !applied.contains(ceiling) {
+                    eprintln!(
+                        "Startup settings: skipping auto {} after unsuccessful initialization",
+                        setting.name
+                    );
+                    continue;
+                }
+            }
+            let name = setting.name;
+            match apply_control(
+                lib,
+                id,
+                Update {
+                    name: name.clone(),
+                    value: Some(setting.value),
+                    auto: setting.auto,
+                },
+            ) {
+                Ok(_) => {
+                    println!(
+                        "Startup settings: {name} initialized (auto={})",
+                        setting.auto
+                    );
+                    applied.insert(name);
+                }
+                Err(error) => eprintln!("Startup settings: {name}: {error}"),
+            }
+        }
     }
 
     fn snapshot(
@@ -1244,6 +1304,69 @@ fn live_allowed(name: &str) -> bool {
     )
 }
 
+// Only select controls supported by this particular camera. Exposure is bounded
+// by both the live UI safety limit and the requested frame interval.
+fn startup_settings(controls: &[Control], fps: u32) -> Vec<Setting> {
+    let find = |name: &str| controls.iter().find(|c| c.name == name && c.live_writable);
+    let frame_us = (1_000_000 / i64::from(fps.max(1))).min(LIVE_EXPOSURE_LIMIT_US);
+    let mut settings = Vec::new();
+    let bounded = |name: &str, preferred: i64, lower: i64, upper: i64| {
+        let c = find(name)?;
+        let lo = c.min.max(lower);
+        let hi = c.max.min(upper);
+        (lo <= hi).then(|| Setting {
+            name: name.to_owned(),
+            value: preferred.clamp(lo, hi),
+            auto: false,
+        })
+    };
+    // Set ceilings before enabling any automatic exposure or gain.
+    let gain_limit = bounded("AutoExpMaxGain", 300, 0, i64::MAX);
+    let exposure_limit = bounded(
+        "AutoExpMaxExpMS",
+        100,
+        1,
+        (frame_us / 1000).min(LIVE_AUTO_LIMIT_MS),
+    );
+    settings.extend(gain_limit.iter().cloned());
+    settings.extend(exposure_limit.iter().cloned());
+    if let Some(target) = find("AutoExpTargetBrightness") {
+        settings.extend(bounded(&target.name, target.default, i64::MIN, i64::MAX));
+    }
+    for name in ["WB_R", "WB_B"] {
+        if let Some(c) = find(name) {
+            settings.extend(bounded(name, c.default, i64::MIN, i64::MAX));
+        }
+    }
+    // Manual seeds are applied first because apply_control uses the current
+    // value when enabling automatic mode, rather than the supplied value.
+    let gain = bounded(
+        "Gain",
+        100,
+        0,
+        gain_limit.as_ref().map_or(i64::MAX, |s| s.value),
+    );
+    let exposure = bounded(
+        "Exposure",
+        20_000,
+        1,
+        exposure_limit
+            .as_ref()
+            .map_or(frame_us, |s| frame_us.min(s.value * 1000)),
+    );
+    settings.extend(gain.iter().cloned());
+    settings.extend(exposure.iter().cloned());
+    for (seed, ceiling) in [(gain, gain_limit), (exposure, exposure_limit)] {
+        if let (Some(mut seed), Some(_)) = (seed, ceiling)
+            && find(&seed.name).is_some_and(|c| c.auto_supported)
+        {
+            seed.auto = true;
+            settings.push(seed);
+        }
+    }
+    settings
+}
+
 fn read_controls(lib: &Library, id: c_int) -> Result<Vec<Control>, Box<dyn Error>> {
     unsafe {
         let count_fn: Symbol<unsafe extern "C" fn(c_int, *mut c_int) -> c_int> =
@@ -1355,6 +1478,100 @@ fn apply_control(lib: &Library, id: c_int, update: Update) -> Result<Vec<Control
         return Err("Control readback differs from request; refresh to see actual value".into());
     }
     Ok(actual)
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    fn control(name: &str, min: i64, max: i64, default: i64, auto: bool) -> Control {
+        Control {
+            name: name.into(),
+            description: String::new(),
+            kind: 0,
+            min,
+            max,
+            default,
+            current: Some(default),
+            auto: Some(false),
+            auto_supported: auto,
+            writable: true,
+            live_writable: true,
+        }
+    }
+
+    #[test]
+    fn initializes_662_like_camera_with_ceilings_before_auto() {
+        let controls = [
+            control("Gain", 0, 600, 0, true),
+            control("Exposure", 32, 2_000_000_000, 10_000, true),
+            control("AutoExpMaxGain", 0, 600, 300, false),
+            control("AutoExpMaxExpMS", 1, 60_000, 100, false),
+            control("AutoExpTargetBrightness", 50, 160, 100, false),
+            control("WB_R", 1, 99, 55, true),
+            control("WB_B", 1, 99, 75, true),
+        ];
+        let plan = startup_settings(&controls, 5);
+        let got: Vec<_> = plan
+            .iter()
+            .map(|s| (s.name.as_str(), s.value, s.auto))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("AutoExpMaxGain", 300, false),
+                ("AutoExpMaxExpMS", 100, false),
+                ("AutoExpTargetBrightness", 100, false),
+                ("WB_R", 55, false),
+                ("WB_B", 75, false),
+                ("Gain", 100, false),
+                ("Exposure", 20_000, false),
+                ("Gain", 100, true),
+                ("Exposure", 20_000, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn adapts_to_fps_and_sensor_ranges() {
+        let controls = [
+            control("Gain", 0, 60, 0, false),
+            control("Exposure", 32, 1_000_000, 10_000, true),
+            control("AutoExpMaxGain", 0, 60, 30, false),
+            control("AutoExpMaxExpMS", 1, 60_000, 100, false),
+        ];
+        let plan = startup_settings(&controls, 120);
+        assert!(
+            plan.iter()
+                .any(|s| s.name == "Gain" && s.value == 60 && !s.auto)
+        );
+        assert!(!plan.iter().any(|s| s.name == "Gain" && s.auto));
+        assert!(
+            plan.iter()
+                .any(|s| s.name == "AutoExpMaxExpMS" && s.value == 8)
+        );
+        assert!(
+            plan.iter()
+                .filter(|s| s.name == "Exposure")
+                .all(|s| s.value == 8_000)
+        );
+    }
+
+    #[test]
+    fn missing_or_incompatible_ceilings_keep_manual_mode() {
+        let mut gain = control("Gain", 0, 60, 0, true);
+        gain.live_writable = false;
+        let controls = [
+            gain,
+            control("Exposure", 32, 1_000_000, 10_000, true),
+            control("AutoExpMaxExpMS", 500, 60_000, 500, false),
+        ];
+        let plan = startup_settings(&controls, 5);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].name, "Exposure");
+        assert_eq!(plan[0].value, 20_000);
+        assert!(!plan[0].auto);
+    }
 }
 
 #[cfg(test)]
