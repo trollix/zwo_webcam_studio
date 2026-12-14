@@ -38,7 +38,7 @@ The palette uses **RoyalBlue** (`#4169E1`), **MediumTurquoise** (`#48D1CC`), **M
 
 ## Release status and tested hardware
 
-**2.0.0-rc.1 is a prerelease, not a stable production release.**
+**2.0.0-rc.2 is a prerelease, not a stable production release.**
 
 | Platform | Validation status |
 | --- | --- |
@@ -103,6 +103,7 @@ The Debian 13 ARM64 staging, installation and update scripts are available in [s
 - [Portable runtime and staging](PORTABLE.md)
 - [Translations](TRANSLATIONS.md) and [logging](LOGGING.md)
 - [Development roadmap](ROADMAP.md)
+- [RC2 release notes](docs/release-notes-2.0.0-rc.2.md)
 - [RC1 release notes](docs/release-notes-2.0.0-rc.1.md)
 
 ## License and dependencies
